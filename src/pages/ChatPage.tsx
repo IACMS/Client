@@ -17,6 +17,8 @@ import {
   updateMessage,
   deleteMessage,
   createGroupConversation,
+  updateConversation,
+  deleteConversation,
   fetchParticipants,
   addParticipant,
   removeParticipant,
@@ -33,6 +35,7 @@ import ForbiddenView from "@/components/ForbiddenView";
 const QUICK_EMOJIS = ["👍", "❤️", "🔥", "😂", "🎉", "🙏"];
 
 type StagedAttachment = {
+  rawFile: File;
   file: File;
   previewUrl?: string;
   isImage: boolean;
@@ -41,7 +44,69 @@ type StagedAttachment = {
   progress: number;
   error?: string | null;
   abortController?: AbortController;
+  isCompressed: boolean;
+  originalSize?: number;
 };
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+async function compressImageFile(file: File, maxDim = 1920, quality = 0.82): Promise<{ file: File; isCompressed: boolean; originalSize: number }> {
+  const originalSize = file.size;
+  if (!file.type.startsWith("image/") || file.type.includes("svg") || file.type.includes("gif")) {
+    return { file, isCompressed: false, originalSize };
+  }
+
+  return new Promise((resolve) => {
+    const img = new Image();
+    const url = URL.createObjectURL(file);
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      let { width, height } = img;
+      if (width > maxDim || height > maxDim) {
+        if (width > height) {
+          height = Math.round((height * maxDim) / width);
+          width = maxDim;
+        } else {
+          width = Math.round((width * maxDim) / height);
+          height = maxDim;
+        }
+      }
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return resolve({ file, isCompressed: false, originalSize });
+
+      ctx.drawImage(img, 0, 0, width, height);
+      const outType = file.type === "image/png" && file.size > 1.5 * 1024 * 1024 ? "image/jpeg" : file.type;
+      canvas.toBlob(
+        (blob) => {
+          if (!blob || blob.size >= file.size) {
+            return resolve({ file, isCompressed: false, originalSize });
+          }
+          const compressedFile = new File([blob], file.name, {
+            type: outType,
+            lastModified: Date.now(),
+          });
+          resolve({ file: compressedFile, isCompressed: true, originalSize });
+        },
+        outType,
+        quality
+      );
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      resolve({ file, isCompressed: false, originalSize });
+    };
+    img.src = url;
+  });
+}
+
 
 type LightboxMedia = {
   src: string;
@@ -493,6 +558,34 @@ export default function ChatPage() {
     return null;
   };
 
+  // ── Referral Metadata Helper ─────────────────────────────────────────────
+  type ReferralMetadata = {
+    referralId: string;
+    caseId: string;
+    caseNumber: string;
+    caseTitle: string;
+    fromTenantId: string;
+    toTenantId: string;
+    fromTenantCode?: string;
+    toTenantCode?: string;
+    fromDepartmentName?: string;
+    toDepartmentName?: string;
+    status?: string;
+  };
+
+  const getReferralMetadata = (conv?: ChatConversation | null): ReferralMetadata | null => {
+    if (!conv?.description) return null;
+    try {
+      const parsed = JSON.parse(conv.description);
+      if (parsed && typeof parsed === "object" && parsed.referralId) {
+        return parsed as ReferralMetadata;
+      }
+    } catch {
+      // Non-JSON description
+    }
+    return null;
+  };
+
   const [conversations, setConversations] = useState<ChatConversation[]>([]);
   const [colleagues, setColleagues] = useState<ChatUser[]>([]);
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
@@ -533,9 +626,21 @@ export default function ChatPage() {
   const [addMemberFilter, setAddMemberFilter] = useState("");
   const [drawerTab, setDrawerTab] = useState<"members" | "media">("members");
 
+  // ── Edit & Delete Group Modal State ────────────────────────────────────────
+  const [isEditGroupModalOpen, setIsEditGroupModalOpen] = useState(false);
+  const [editGroupTitle, setEditGroupTitle] = useState("");
+  const [editGroupDesc, setEditGroupDesc] = useState("");
+  const [editGroupBusy, setEditGroupBusy] = useState(false);
+  const [editGroupError, setEditGroupError] = useState<string | null>(null);
+
+  const [isDeleteGroupModalOpen, setIsDeleteGroupModalOpen] = useState(false);
+  const [deleteGroupBusy, setDeleteGroupBusy] = useState(false);
+  const [deleteGroupError, setDeleteGroupError] = useState<string | null>(null);
+
   // ── Phase 2.2 State: File Attachments & Lightbox ───────────────────────────
   const [stagedAttachment, setStagedAttachment] = useState<StagedAttachment | null>(null);
   const [lightboxMedia, setLightboxMedia] = useState<LightboxMedia | null>(null);
+  const [compressOption, setCompressOption] = useState<boolean>(true);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -799,6 +904,30 @@ export default function ChatPage() {
         return;
       }
 
+      // Conversation Updated (title, description)
+      if (evt.type === "CONVERSATION_UPDATED") {
+        const updatedConv: ChatConversation = evt.data;
+        if (updatedConv && updatedConv.id) {
+          setConversations((prev) =>
+            prev.map((c) => (c.id === updatedConv.id ? { ...c, ...updatedConv } : c))
+          );
+        }
+        return;
+      }
+
+      // Conversation Deleted
+      if (evt.type === "CONVERSATION_DELETED") {
+        const deletedId = evt.data?.conversationId;
+        if (deletedId) {
+          setConversations((prev) => prev.filter((c) => c.id !== deletedId));
+          if (activeConversationIdRef.current === deletedId) {
+            setActiveConversationId(null);
+            setShowDetailsDrawer(false);
+          }
+        }
+        return;
+      }
+
       // Pinned Message Updated
       if (evt.type === "MESSAGE_PINNED") {
         if (evt.data?.conversationId === activeConversationIdRef.current) {
@@ -1041,37 +1170,52 @@ export default function ChatPage() {
   }
 
   // ── File Selection & Upload ───────────────────────────────────────────────
-  const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file || !activeConversationId) return;
+  const startUpload = async (rawFile: File, shouldCompress: boolean) => {
+    if (!activeConversationId) return;
 
-    if (file.size > 2 * 1024 * 1024 * 1024) {
-      setErrorMessage("File exceeds 2 GB limit");
-      if (fileInputRef.current) fileInputRef.current.value = "";
-      return;
+    if (stagedAttachment?.abortController) {
+      stagedAttachment.abortController.abort();
+    }
+    if (stagedAttachment?.previewUrl) {
+      URL.revokeObjectURL(stagedAttachment.previewUrl);
     }
 
-    const isImage = file.type.startsWith("image/");
-    const previewUrl = isImage ? URL.createObjectURL(file) : undefined;
     const abortController = new AbortController();
+    const isImage = rawFile.type.startsWith("image/");
+
+    let fileToUpload = rawFile;
+    if (shouldCompress && isImage) {
+      try {
+        const res = await compressImageFile(rawFile);
+        fileToUpload = res.file;
+      } catch {
+        fileToUpload = rawFile;
+      }
+    }
+
+    const previewUrl = isImage ? URL.createObjectURL(fileToUpload) : undefined;
 
     const staged: StagedAttachment = {
-      file,
+      rawFile,
+      file: fileToUpload,
       previewUrl,
       isImage,
       uploading: true,
       progress: 0,
       abortController,
+      isCompressed: shouldCompress,
+      originalSize: rawFile.size,
     };
     setStagedAttachment(staged);
     setErrorMessage(null);
 
     try {
       const uploaded = await uploadFileAuto({
-        file,
+        file: fileToUpload,
         service: "chat-service",
         module: "chat-attachment",
         referenceId: activeConversationId,
+        compress: shouldCompress,
         signal: abortController.signal,
         onChunkProgress: (p) => {
           const pct = Math.round((p.receivedChunks / p.totalChunks) * 100);
@@ -1102,6 +1246,26 @@ export default function ChatPage() {
             }
           : null
       );
+    }
+  };
+
+  const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !activeConversationId) return;
+
+    if (file.size > 2 * 1024 * 1024 * 1024) {
+      setErrorMessage("File exceeds 2 GB limit");
+      if (fileInputRef.current) fileInputRef.current.value = "";
+      return;
+    }
+
+    await startUpload(file, compressOption);
+  };
+
+  const handleToggleCompression = async (shouldCompress: boolean) => {
+    setCompressOption(shouldCompress);
+    if (stagedAttachment) {
+      await startUpload(stagedAttachment.rawFile, shouldCompress);
     }
   };
 
@@ -1680,6 +1844,71 @@ export default function ChatPage() {
     }
   }
 
+  const handleOpenEditGroup = () => {
+    if (!activeConversation) return;
+    setEditGroupTitle(activeConversation.title || "");
+    setEditGroupDesc(activeConversation.description || "");
+    setEditGroupError(null);
+    setIsEditGroupModalOpen(true);
+  };
+
+  const handleSaveGroupEdit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!activeConversationId) return;
+    const trimmedTitle = editGroupTitle.trim();
+    if (!trimmedTitle) {
+      setEditGroupError("Group name is required");
+      return;
+    }
+    setEditGroupBusy(true);
+    setEditGroupError(null);
+    try {
+      const updated = await updateConversation(activeConversationId, {
+        title: trimmedTitle,
+        description: editGroupDesc.trim() || undefined,
+      });
+      setConversations((prev) =>
+        prev.map((c) =>
+          c.id === activeConversationId
+            ? {
+                ...c,
+                title: updated?.title ?? trimmedTitle,
+                description: updated?.description !== undefined ? updated.description : (editGroupDesc.trim() || null),
+              }
+            : c
+        )
+      );
+      setIsEditGroupModalOpen(false);
+    } catch (err: any) {
+      setEditGroupError(err.message || "Failed to update group information");
+    } finally {
+      setEditGroupBusy(false);
+    }
+  };
+
+  const handleOpenDeleteGroup = () => {
+    setDeleteGroupError(null);
+    setIsDeleteGroupModalOpen(true);
+  };
+
+  const handleConfirmDeleteGroup = async () => {
+    if (!activeConversationId) return;
+    setDeleteGroupBusy(true);
+    setDeleteGroupError(null);
+    try {
+      await deleteConversation(activeConversationId);
+      const targetId = activeConversationId;
+      setConversations((prev) => prev.filter((c) => c.id !== targetId));
+      setActiveConversationId(null);
+      setShowDetailsDrawer(false);
+      setIsDeleteGroupModalOpen(false);
+    } catch (err: any) {
+      setDeleteGroupError(err.message || "Failed to delete group");
+    } finally {
+      setDeleteGroupBusy(false);
+    }
+  };
+
   // Switch Conversation
   const handleSelectConversation = (id: string) => {
     if (id !== activeConversationId) {
@@ -1710,6 +1939,21 @@ export default function ChatPage() {
 
   const activeConversation = conversations.find((c) => c.id === activeConversationId);
   const channelTitle = activeConversation ? getConversationTitle(activeConversation) : "Select a conversation";
+
+  const myParticipant =
+    activeParticipants.find((p) => p.userId === myId) ||
+    activeConversation?.participants?.find((p) => p.userId === myId);
+  const isGroupOwner =
+    myParticipant?.role === "OWNER" ||
+    Boolean(activeConversation?.createdBy && activeConversation.createdBy === myId);
+  const isGroupAdmin = isGroupOwner || myParticipant?.role === "ADMIN";
+  const isAgencyChannel =
+    activeConversation?.title === "Agency Channel" ||
+    Boolean((activeConversation as any)?.metadata?.isAgencyChannel);
+  const canEditGroup =
+    activeConversation?.type === "GROUP" && (isGroupAdmin || isGroupOwner);
+  const canDeleteGroup =
+    activeConversation?.type === "GROUP" && (isGroupAdmin || isGroupOwner) && !isAgencyChannel;
 
   // Check if message is read by another user in active conversation
   const isMessageReadByOther = (message: ChatMessage): boolean => {
@@ -1886,6 +2130,10 @@ export default function ChatPage() {
                           }`}
                         >
                           {(() => {
+                            const refMeta = getReferralMetadata(c);
+                            if (refMeta) {
+                              return <span className="material-symbols-outlined text-[18px]">swap_horiz</span>;
+                            }
                             const caseMeta = getCaseMetadata(c);
                             if (caseMeta) {
                               return <span className="material-symbols-outlined text-[18px]">folder_open</span>;
@@ -1916,6 +2164,10 @@ export default function ChatPage() {
                             <p className={`text-xs truncate ${isActive ? "text-teal-100" : "text-slate-500"}`}>
                               {c.type === "GROUP"
                                 ? (() => {
+                                    const refMeta = getReferralMetadata(c);
+                                    if (refMeta) {
+                                      return `${refMeta.fromTenantCode || "ORG"} → ${refMeta.toTenantCode || "ORG"} · Case #${refMeta.caseNumber || ""}`;
+                                    }
                                     const caseMeta = getCaseMetadata(c);
                                     return caseMeta
                                       ? `Case #${caseMeta.caseNumber} · ${c.participants?.length || 0} members`
@@ -2016,6 +2268,38 @@ export default function ChatPage() {
                   <div className="flex items-center gap-2 min-w-0">
                     <h2 className="font-semibold text-slate-900 text-[15px] leading-snug truncate">{channelTitle}</h2>
                     {(() => {
+                      const refMeta = getReferralMetadata(activeConversation);
+                      if (refMeta) {
+                        return (
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <Link
+                              to="/referrals"
+                              className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 text-[11px] font-semibold transition-colors shrink-0 shadow-2xs cursor-pointer"
+                              title="View Referral details in Referrals module"
+                            >
+                              <span className="material-symbols-outlined text-[13px] text-amber-600">swap_horiz</span>
+                              <span>Referral: {refMeta.fromTenantCode || "ORG"} → {refMeta.toTenantCode || "ORG"}</span>
+                              <span className="material-symbols-outlined text-[11px] text-amber-500">open_in_new</span>
+                            </Link>
+                            {refMeta.caseId && (
+                              <Link
+                                to={`/cases/${refMeta.caseId}`}
+                                className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-teal-50 hover:bg-teal-100 border border-teal-200 text-teal-800 text-[11px] font-semibold transition-colors shrink-0 shadow-2xs cursor-pointer"
+                                title="Open Case File in Cases module"
+                              >
+                                <span className="material-symbols-outlined text-[13px] text-teal-600">folder_open</span>
+                                <span>Case #{refMeta.caseNumber}</span>
+                                <span className="material-symbols-outlined text-[11px] text-teal-500">open_in_new</span>
+                              </Link>
+                            )}
+                            {refMeta.status && (
+                              <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wide bg-slate-100 text-slate-700 border border-slate-200">
+                                {refMeta.status}
+                              </span>
+                            )}
+                          </div>
+                        );
+                      }
                       const caseMeta = getCaseMetadata(activeConversation);
                       if (!caseMeta) return null;
                       return (
@@ -2067,13 +2351,23 @@ export default function ChatPage() {
 
                 {/* Right side info / details toggle button */}
                 <div className="ml-auto flex items-center gap-1">
+                  {activeConversation?.type === "GROUP" && canEditGroup && (
+                    <button
+                      type="button"
+                      onClick={handleOpenEditGroup}
+                      className="p-2 rounded-lg text-slate-500 hover:text-teal-700 hover:bg-slate-100 transition-colors"
+                      title="Edit channel name & description"
+                    >
+                      <span className="material-symbols-outlined text-[20px] block">edit</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => setShowDetailsDrawer((prev) => !prev)}
                     className={`p-2 rounded-lg text-slate-500 hover:text-teal-700 hover:bg-slate-100 transition-colors ${
                       showDetailsDrawer ? "bg-teal-50 text-teal-700" : ""
                     }`}
-                    title="Conversation details, participants & shared files"
+                    title={activeConversation?.type === "DIRECT" ? "Contact info & shared files" : "Channel details & members"}
                   >
                     <span className="material-symbols-outlined text-[20px] block">info</span>
                   </button>
@@ -2594,14 +2888,43 @@ export default function ChatPage() {
                   </div>
                 )}
                 <div className="flex-1 min-w-0">
-                  <p className="text-xs font-semibold text-slate-800 truncate">{stagedAttachment.file.name}</p>
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs font-semibold text-slate-800 truncate">{stagedAttachment.rawFile.name}</p>
+                    
+                    {/* Inline segmented control: Compressed vs Not compressed */}
+                    <div className="inline-flex items-center rounded-lg bg-slate-200/80 p-0.5 shrink-0 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleCompression(true)}
+                        className={`px-2.5 py-0.5 rounded-md font-medium transition-all ${
+                          stagedAttachment.isCompressed
+                            ? "bg-teal-600 text-white shadow-xs font-semibold"
+                            : "text-slate-600 hover:text-slate-900"
+                        }`}
+                        title="Compress file to reduce size and upload faster"
+                      >
+                        ⚡ Compressed
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleCompression(false)}
+                        className={`px-2.5 py-0.5 rounded-md font-medium transition-all ${
+                          !stagedAttachment.isCompressed
+                            ? "bg-slate-700 text-white shadow-xs font-semibold"
+                            : "text-slate-600 hover:text-slate-900"
+                        }`}
+                        title="Upload original uncompressed file with full quality"
+                      >
+                        📁 Not compressed
+                      </button>
+                    </div>
+                  </div>
+
                   <div className="flex items-center gap-2 mt-0.5">
-                    <span className="text-[11px] text-slate-500">
-                      {stagedAttachment.file.size / (1024 * 1024) < 1
-                        ? `${(stagedAttachment.file.size / 1024).toFixed(1)} KB`
-                        : stagedAttachment.file.size / (1024 * 1024 * 1024) < 1
-                        ? `${(stagedAttachment.file.size / (1024 * 1024)).toFixed(1)} MB`
-                        : `${(stagedAttachment.file.size / (1024 * 1024 * 1024)).toFixed(2)} GB`}
+                    <span className="text-[11px] text-slate-500 font-mono">
+                      {stagedAttachment.isCompressed && stagedAttachment.originalSize && stagedAttachment.originalSize !== stagedAttachment.file.size
+                        ? `${formatBytes(stagedAttachment.file.size)} (reduced from ${formatBytes(stagedAttachment.originalSize)})`
+                        : `${formatBytes(stagedAttachment.file.size)} ${!stagedAttachment.isCompressed ? "• Original" : ""}`}
                     </span>
                     {stagedAttachment.uploading && (
                       <span className="inline-flex items-center gap-1 text-[11px] text-teal-600 font-medium">
@@ -2642,17 +2965,44 @@ export default function ChatPage() {
             <div className={`flex items-end gap-1 px-3 py-1.5 transition-colors ${
               isRecordingAudio ? "bg-teal-50/60" : ""
             }`}>
-              {/* Attachment Icon (hidden while recording) */}
+              {/* Attachment Icon and Compression Mode Toggle (hidden while recording) */}
               {!isRecordingAudio && (
-                <button
-                  type="button"
-                  disabled={!activeConversationId}
-                  onClick={() => fileInputRef.current?.click()}
-                  className="w-10 h-10 flex items-center justify-center text-slate-400 hover:text-teal-600 disabled:opacity-40 transition-colors shrink-0 rounded-full hover:bg-slate-100"
-                  title="Attach file or photo"
-                >
-                  <span className="material-symbols-outlined text-[24px]">attach_file</span>
-                </button>
+                <div className="flex items-center gap-1 shrink-0 pb-1">
+                  <button
+                    type="button"
+                    disabled={!activeConversationId}
+                    onClick={() => fileInputRef.current?.click()}
+                    className="w-9 h-9 flex items-center justify-center text-slate-400 hover:text-teal-600 disabled:opacity-40 transition-colors rounded-full hover:bg-slate-100"
+                    title="Attach file or photo"
+                  >
+                    <span className="material-symbols-outlined text-[22px]">attach_file</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleCompression(!compressOption)}
+                    disabled={!activeConversationId}
+                    className={`h-7 px-2.5 flex items-center gap-1 rounded-full text-[11px] font-medium border transition-all ${
+                      compressOption
+                        ? "bg-teal-50 text-teal-700 border-teal-200 hover:bg-teal-100 shadow-2xs"
+                        : "bg-slate-100 text-slate-600 border-slate-200 hover:bg-slate-200"
+                    }`}
+                    title={
+                      compressOption
+                        ? "Compression: ON. Files will be compressed for faster upload. Click to send uncompressed (original)."
+                        : "Compression: OFF. Files will be sent uncompressed (original quality). Click to compress."
+                    }
+                  >
+                    <span className="material-symbols-outlined text-[14px]">
+                      {compressOption ? "bolt" : "folder_zip"}
+                    </span>
+                    <span className="hidden sm:inline">
+                      {compressOption ? "Compressed" : "Not compressed"}
+                    </span>
+                    <span className="sm:hidden">
+                      {compressOption ? "Comp" : "Orig"}
+                    </span>
+                  </button>
+                </div>
               )}
 
               {/* Center: Message Text Area or Seamless Recording Bar */}
@@ -2849,7 +3199,14 @@ export default function ChatPage() {
           <aside className="w-full md:w-[320px] lg:w-[360px] border-l border-slate-200 bg-white flex flex-col shrink-0 animate-in slide-in-from-right duration-200 z-20">
             {/* Drawer Header */}
             <div className="p-3.5 border-b border-slate-200 flex items-center justify-between bg-slate-50/70">
-              <h3 className="font-bold text-slate-800 text-sm">Conversation Details</h3>
+              <div className="flex items-center gap-2">
+                <span className="material-symbols-outlined text-teal-600 text-[20px]">
+                  {activeConversation.type === "DIRECT" ? "person" : "groups"}
+                </span>
+                <h3 className="font-bold text-slate-800 text-sm">
+                  {activeConversation.type === "DIRECT" ? "Contact Information" : "Channel Details"}
+                </h3>
+              </div>
               <button
                 type="button"
                 onClick={() => setShowDetailsDrawer(false)}
@@ -2860,264 +3217,584 @@ export default function ChatPage() {
             </div>
 
             <div className="flex-1 overflow-y-auto custom-scrollbar p-4 space-y-4">
-              {/* Channel / Conversation Card */}
-              <div className="flex flex-col items-center text-center p-3 rounded-xl bg-slate-50 border border-slate-100">
-                <div className="w-14 h-14 rounded-full bg-gradient-to-br from-teal-500 to-teal-700 text-white flex items-center justify-center font-bold text-xl shadow-xs mb-2">
-                  {activeConversation.type === "GROUP"
-                    ? "G"
-                    : chatUserInitials(getOtherParticipant(activeConversation))}
-                </div>
-                <h4 className="font-bold text-slate-900 text-base">{channelTitle}</h4>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  {activeConversation.type === "GROUP"
-                    ? `${activeParticipants.length} active members`
-                    : getOtherParticipant(activeConversation)?.email || "Direct Message"}
-                </p>
-                {activeConversation.description && (
-                  <p className="text-xs text-slate-600 mt-2 bg-white p-2 rounded-md border border-slate-100 w-full text-left">
-                    {activeConversation.description}
-                  </p>
-                )}
-              </div>
+              {/* IF DIRECT MESSAGE: Show Contact Profile Card and Shared Files directly (No tabs, no member list!) */}
+              {activeConversation.type === "DIRECT" ? (
+                <>
+                  {/* Contact Profile Card */}
+                  {(() => {
+                    const other = getOtherParticipant(activeConversation);
+                    const isOnline = other?.id ? onlineUsers.has(other.id) : false;
+                    return (
+                      <div className="flex flex-col items-center text-center p-4 rounded-xl bg-gradient-to-b from-slate-50 to-teal-50/30 border border-slate-200/80 shadow-2xs">
+                        <div className="relative mb-2.5">
+                          <div className="w-16 h-16 rounded-full bg-gradient-to-br from-teal-500 to-teal-700 text-white font-bold text-xl flex items-center justify-center shadow-xs">
+                            {chatUserInitials(other)}
+                          </div>
+                          <span
+                            className={`absolute bottom-0 right-0 w-3.5 h-3.5 rounded-full border-2 border-white ${
+                              isOnline ? "bg-green-500" : "bg-slate-300"
+                            }`}
+                            title={isOnline ? "Online" : "Offline"}
+                          />
+                        </div>
+                        <h4 className="font-bold text-slate-900 text-base leading-snug">
+                          {other ? chatUserLabel(other) : channelTitle}
+                        </h4>
+                        <p className="text-xs text-slate-500 mt-0.5">
+                          {other?.email || other?.username || "Colleague"}
+                        </p>
+                        <div className="mt-2 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-white border border-slate-200 text-slate-600 shadow-2xs">
+                          <span className={`w-1.5 h-1.5 rounded-full ${isOnline ? "bg-green-500" : "bg-slate-400"}`} />
+                          <span>{isOnline ? "Online" : "Offline"}</span>
+                        </div>
 
-              {/* Notification Mute Switch */}
-              <div className="flex items-center justify-between p-3 rounded-xl bg-white border border-slate-200">
-                <div className="flex items-center gap-2.5">
-                  <span className={`material-symbols-outlined text-[20px] ${isMuted ? "text-slate-400" : "text-teal-600"}`}>
-                    {isMuted ? "notifications_off" : "notifications"}
-                  </span>
-                  <div>
-                    <p className="text-xs font-semibold text-slate-800">Mute Notifications</p>
-                    <p className="text-[11px] text-slate-400">Silence popups and alerts</p>
+                        {/* Referral or Case Collaboration details if present */}
+                        {(() => {
+                          const refMeta = getReferralMetadata(activeConversation);
+                          if (refMeta) {
+                            return (
+                              <div className="text-left w-full mt-3 p-3 bg-amber-50/80 border border-amber-200 rounded-lg space-y-1.5 text-xs">
+                                <div className="flex items-center justify-between text-amber-900 font-bold">
+                                  <span>Referral Collaboration</span>
+                                  <span className="uppercase text-[10px] px-1.5 py-0.5 rounded bg-amber-200 text-amber-900 font-bold">
+                                    {refMeta.status || "ACTIVE"}
+                                  </span>
+                                </div>
+                                <p className="text-slate-600">
+                                  Agency Routing: <strong className="text-slate-900">{refMeta.fromTenantCode || "ORG"} → {refMeta.toTenantCode || "ORG"}</strong>
+                                </p>
+                                {refMeta.caseNumber && (
+                                  <p className="text-slate-600">
+                                    Linked Case: <strong className="text-slate-900">Case #{refMeta.caseNumber}</strong>
+                                  </p>
+                                )}
+                                <div className="pt-1 flex gap-2">
+                                  <Link
+                                    to="/referrals"
+                                    className="text-[11px] font-semibold text-amber-800 hover:text-amber-950 underline"
+                                  >
+                                    View in Referrals →
+                                  </Link>
+                                  {refMeta.caseId && (
+                                    <Link
+                                      to={`/cases/${refMeta.caseId}`}
+                                      className="text-[11px] font-semibold text-teal-700 hover:text-teal-900 underline"
+                                    >
+                                      Open Case File →
+                                    </Link>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          }
+                          const caseMeta = getCaseMetadata(activeConversation);
+                          if (caseMeta) {
+                            return (
+                              <div className="text-left w-full mt-3 p-3 bg-teal-50/80 border border-teal-200 rounded-lg space-y-1.5 text-xs">
+                                <div className="flex items-center justify-between text-teal-900 font-bold">
+                                  <span>Case Discussion Room</span>
+                                  {caseMeta.status && (
+                                    <span className="uppercase text-[10px] px-1.5 py-0.5 rounded bg-teal-200 text-teal-900 font-bold">
+                                      {caseMeta.status}
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="text-slate-600">
+                                  Case Number: <strong className="text-slate-900">Case #{caseMeta.caseNumber}</strong>
+                                </p>
+                                <div className="pt-1">
+                                  <Link
+                                    to={`/cases/${caseMeta.caseId}`}
+                                    className="text-[11px] font-semibold text-teal-700 hover:text-teal-900 underline"
+                                  >
+                                    Open Case File in Cases module →
+                                  </Link>
+                                </div>
+                              </div>
+                            );
+                          }
+                          return null;
+                        })()}
+                      </div>
+                    );
+                  })()}
+
+                  {/* Notification Mute Switch */}
+                  <div className="flex items-center justify-between p-3 rounded-xl bg-white border border-slate-200 shadow-2xs">
+                    <div className="flex items-center gap-2.5">
+                      <span className={`material-symbols-outlined text-[20px] ${isMuted ? "text-slate-400" : "text-teal-600"}`}>
+                        {isMuted ? "notifications_off" : "notifications"}
+                      </span>
+                      <div>
+                        <p className="text-xs font-semibold text-slate-800">Mute Notifications</p>
+                        <p className="text-[11px] text-slate-400">Silence popups and alerts</p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleToggleMute}
+                      className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                        isMuted ? "bg-teal-600" : "bg-slate-200"
+                      }`}
+                    >
+                      <span
+                        className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ease-in-out ${
+                          isMuted ? "translate-x-4" : "translate-x-0"
+                        }`}
+                      />
+                    </button>
                   </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleToggleMute}
-                  className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
-                    isMuted ? "bg-teal-600" : "bg-slate-200"
-                  }`}
-                >
-                  <span
-                    className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ease-in-out ${
-                      isMuted ? "translate-x-4" : "translate-x-0"
-                    }`}
-                  />
-                </button>
-              </div>
 
-              {/* Drawer Tabs: Members vs Shared Media */}
-              <div className="flex border-b border-slate-200 text-xs font-semibold">
-                <button
-                  type="button"
-                  onClick={() => setDrawerTab("members")}
-                  className={`flex-1 py-2 text-center border-b-2 transition-colors ${
-                    drawerTab === "members"
-                      ? "border-teal-600 text-teal-700"
-                      : "border-transparent text-slate-500 hover:text-slate-800"
-                  }`}
-                >
-                  Members ({activeParticipants.length})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setDrawerTab("media")}
-                  className={`flex-1 py-2 text-center border-b-2 transition-colors ${
-                    drawerTab === "media"
-                      ? "border-teal-600 text-teal-700"
-                      : "border-transparent text-slate-500 hover:text-slate-800"
-                  }`}
-                >
-                  Shared Files ({sharedAttachments.length})
-                </button>
-              </div>
+                  {/* Shared Files & Media Section (No Tabs - Direct View) */}
+                  <div className="space-y-2.5 pt-2">
+                    <div className="flex items-center justify-between px-0.5">
+                      <div className="flex items-center gap-2">
+                        <span className="material-symbols-outlined text-teal-600 text-[18px]">folder_shared</span>
+                        <h4 className="text-xs font-bold uppercase tracking-wider text-slate-800">
+                          Shared Files & Media
+                        </h4>
+                      </div>
+                      <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600">
+                        {sharedAttachments.length}
+                      </span>
+                    </div>
 
-              {/* TAB 1: MEMBERS */}
-              {drawerTab === "members" && (
-                <div className="space-y-3">
-                  {/* Add Member button (for Groups) */}
-                  {activeConversation.type === "GROUP" && (
-                    <div className="space-y-2">
-                      {!showAddMember ? (
+                    {sharedAttachments.length === 0 ? (
+                      <div className="text-center py-8 px-4 bg-slate-50/80 rounded-xl border border-dashed border-slate-200 space-y-1.5">
+                        <span className="material-symbols-outlined text-[32px] text-slate-300 block">attach_file</span>
+                        <p className="text-xs font-semibold text-slate-600">No shared files yet</p>
+                        <p className="text-[11px] text-slate-400">Documents, images, or audio shared in this chat will appear here.</p>
+                      </div>
+                    ) : (
+                      <div className="space-y-2 max-h-[360px] overflow-y-auto custom-scrollbar pr-0.5">
+                        {sharedAttachments.map((att, i) => {
+                          const isImg = att.mimeType?.startsWith("image/");
+                          return (
+                            <div
+                              key={i}
+                              className="flex items-center justify-between p-2.5 rounded-lg border border-slate-100 hover:border-slate-200 bg-slate-50/60 hover:bg-slate-50 transition-colors shadow-2xs group"
+                            >
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <div
+                                  onClick={() => {
+                                    if (isImg) {
+                                      setLightboxMedia({
+                                        src: `/api/v1/files/${att.fileId}/download`,
+                                        title: att.fileName,
+                                        fileId: att.fileId,
+                                      });
+                                    }
+                                  }}
+                                  className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 cursor-pointer transition-transform group-hover:scale-105 ${
+                                    isImg ? "bg-teal-600 text-white" : "bg-slate-200 text-slate-700"
+                                  }`}
+                                >
+                                  <span className="material-symbols-outlined text-[18px]">
+                                    {isImg ? "image" : "description"}
+                                  </span>
+                                </div>
+                                <div className="min-w-0">
+                                  <p className="text-xs font-semibold text-slate-800 truncate" title={att.fileName}>
+                                    {att.fileName}
+                                  </p>
+                                  <p className="text-[10px] text-slate-400">
+                                    {att.sizeBytes / (1024 * 1024) < 1
+                                      ? `${(att.sizeBytes / 1024).toFixed(1)} KB`
+                                      : `${(att.sizeBytes / (1024 * 1024)).toFixed(1)} MB`}
+                                  </p>
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-1 shrink-0 ml-1">
+                                <button
+                                  type="button"
+                                  onClick={() => downloadFile(att.fileId, att.fileName)}
+                                  className="p-1.5 text-slate-400 hover:text-teal-700 rounded-full hover:bg-teal-50 transition-colors"
+                                  title="Download file"
+                                >
+                                  <span className="material-symbols-outlined text-[16px] block">download</span>
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </>
+              ) : (
+                /* GROUP CONVERSATION VIEW */
+                <>
+                  {/* Channel / Conversation Card */}
+                  <div className="flex flex-col items-center text-center p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 shadow-2xs relative">
+                    <div className="w-14 h-14 rounded-xl bg-gradient-to-br from-teal-500 to-teal-700 text-white flex items-center justify-center font-bold text-xl shadow-xs mb-2">
+                      <span className="material-symbols-outlined text-[24px]">tag</span>
+                    </div>
+                    <div className="flex items-center justify-center gap-1.5 w-full">
+                      <h4 className="font-bold text-slate-900 text-base leading-snug truncate" title={channelTitle}>
+                        {channelTitle}
+                      </h4>
+                      {canEditGroup && (
                         <button
                           type="button"
-                          onClick={() => setShowAddMember(true)}
-                          className="w-full py-2 px-3 border border-dashed border-teal-300 rounded-lg text-xs font-semibold text-teal-700 hover:bg-teal-50 flex items-center justify-center gap-1.5 transition-colors"
+                          onClick={handleOpenEditGroup}
+                          className="p-1 text-slate-400 hover:text-teal-700 rounded-full hover:bg-teal-50 transition-colors"
+                          title="Edit group name & details"
+                        >
+                          <span className="material-symbols-outlined text-[16px] block">edit</span>
+                        </button>
+                      )}
+                    </div>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      {activeParticipants.length || activeConversation.participants?.length || 0} active members
+                    </p>
+
+                    {activeConversation.description ? (
+                      <p className="text-xs text-slate-600 mt-2 bg-white p-2.5 rounded-md border border-slate-200/80 w-full text-left leading-relaxed">
+                        {activeConversation.description}
+                      </p>
+                    ) : canEditGroup ? (
+                      <button
+                        type="button"
+                        onClick={handleOpenEditGroup}
+                        className="text-[11px] text-teal-600 hover:text-teal-800 font-medium mt-1.5"
+                      >
+                        + Add channel description
+                      </button>
+                    ) : null}
+
+                    {/* Referral or Case Collaboration details if present */}
+                    {(() => {
+                      const refMeta = getReferralMetadata(activeConversation);
+                      if (refMeta) {
+                        return (
+                          <div className="text-left w-full mt-2.5 p-3 bg-amber-50/80 border border-amber-200 rounded-lg space-y-1.5 text-xs">
+                            <div className="flex items-center justify-between text-amber-900 font-bold">
+                              <span>Referral Collaboration</span>
+                              <span className="uppercase text-[10px] px-1.5 py-0.5 rounded bg-amber-200 text-amber-900 font-bold">
+                                {refMeta.status || "ACTIVE"}
+                              </span>
+                            </div>
+                            <p className="text-slate-600">
+                              Agency Routing: <strong className="text-slate-900">{refMeta.fromTenantCode || "ORG"} → {refMeta.toTenantCode || "ORG"}</strong>
+                            </p>
+                            {refMeta.caseNumber && (
+                              <p className="text-slate-600">
+                                Linked Case: <strong className="text-slate-900">Case #{refMeta.caseNumber}</strong>
+                              </p>
+                            )}
+                            <div className="pt-1 flex gap-2">
+                              <Link
+                                to="/referrals"
+                                className="text-[11px] font-semibold text-amber-800 hover:text-amber-950 underline"
+                              >
+                                View in Referrals →
+                              </Link>
+                              {refMeta.caseId && (
+                                <Link
+                                  to={`/cases/${refMeta.caseId}`}
+                                  className="text-[11px] font-semibold text-teal-700 hover:text-teal-900 underline"
+                                >
+                                  Open Case File →
+                                </Link>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      }
+                      const caseMeta = getCaseMetadata(activeConversation);
+                      if (caseMeta) {
+                        return (
+                          <div className="text-left w-full mt-2.5 p-3 bg-teal-50/80 border border-teal-200 rounded-lg space-y-1.5 text-xs">
+                            <div className="flex items-center justify-between text-teal-900 font-bold">
+                              <span>Case Discussion Room</span>
+                              {caseMeta.status && (
+                                <span className="uppercase text-[10px] px-1.5 py-0.5 rounded bg-teal-200 text-teal-900 font-bold">
+                                  {caseMeta.status}
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-slate-600">
+                              Case Number: <strong className="text-slate-900">Case #{caseMeta.caseNumber}</strong>
+                            </p>
+                            <div className="pt-1">
+                              <Link
+                                to={`/cases/${caseMeta.caseId}`}
+                                className="text-[11px] font-semibold text-teal-700 hover:text-teal-900 underline"
+                              >
+                                Open Case File in Cases module →
+                              </Link>
+                            </div>
+                          </div>
+                        );
+                      }
+                      return null;
+                    })()}
+                  </div>
+
+                  {/* Notification Mute Switch */}
+                  <div className="flex items-center justify-between p-3 rounded-xl bg-white border border-slate-200 shadow-2xs">
+                    <div className="flex items-center gap-2.5">
+                      <span className={`material-symbols-outlined text-[20px] ${isMuted ? "text-slate-400" : "text-teal-600"}`}>
+                        {isMuted ? "notifications_off" : "notifications"}
+                      </span>
+                      <div>
+                        <p className="text-xs font-semibold text-slate-800">Mute Notifications</p>
+                        <p className="text-[11px] text-slate-400">Silence popups and alerts</p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleToggleMute}
+                      className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                        isMuted ? "bg-teal-600" : "bg-slate-200"
+                      }`}
+                    >
+                      <span
+                        className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ease-in-out ${
+                          isMuted ? "translate-x-4" : "translate-x-0"
+                        }`}
+                      />
+                    </button>
+                  </div>
+
+                  {/* Drawer Tabs: Members vs Shared Media */}
+                  <div className="flex border-b border-slate-200 text-xs font-semibold">
+                    <button
+                      type="button"
+                      onClick={() => setDrawerTab("members")}
+                      className={`flex-1 py-2 text-center border-b-2 transition-colors ${
+                        drawerTab === "members"
+                          ? "border-teal-600 text-teal-700"
+                          : "border-transparent text-slate-500 hover:text-slate-800"
+                      }`}
+                    >
+                      Members ({activeParticipants.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDrawerTab("media")}
+                      className={`flex-1 py-2 text-center border-b-2 transition-colors ${
+                        drawerTab === "media"
+                          ? "border-teal-600 text-teal-700"
+                          : "border-transparent text-slate-500 hover:text-slate-800"
+                      }`}
+                    >
+                      Shared Files ({sharedAttachments.length})
+                    </button>
+                  </div>
+
+                  {/* TAB 1: MEMBERS */}
+                  {drawerTab === "members" && (
+                    <div className="space-y-3">
+                      {/* Add Member Button / Search */}
+                      <div className="relative">
+                        <button
+                          type="button"
+                          onClick={() => setShowAddMember((prev) => !prev)}
+                          className="w-full flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-lg border border-dashed border-teal-500/60 text-xs font-semibold text-teal-700 hover:bg-teal-50/60 transition-colors"
                         >
                           <span className="material-symbols-outlined text-[16px]">person_add</span>
-                          Add Colleague to Group
+                          <span>Add Colleague to Group</span>
                         </button>
-                      ) : (
-                        <div className="p-2.5 rounded-lg border border-teal-200 bg-teal-50/50 space-y-2">
-                          <div className="flex items-center justify-between">
-                            <span className="text-xs font-bold text-teal-900">Add Member</span>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setShowAddMember(false);
-                                setAddMemberFilter("");
-                              }}
-                              className="text-slate-400 hover:text-slate-600"
+
+                        {showAddMember && (
+                          <div className="mt-2 p-2 rounded-xl bg-slate-50 border border-slate-200 shadow-sm space-y-2">
+                            <input
+                              type="text"
+                              value={addMemberFilter}
+                              onChange={(e) => setAddMemberFilter(e.target.value)}
+                              placeholder="Search colleagues to add..."
+                              className="w-full text-xs px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white focus:outline-none focus:ring-1 focus:ring-teal-500"
+                            />
+                            <div className="max-h-36 overflow-y-auto custom-scrollbar space-y-1">
+                              {colleagues
+                                .filter(
+                                  (c) =>
+                                    !activeParticipants.some((p) => p.userId === c.id) &&
+                                    (chatUserLabel(c).toLowerCase().includes(addMemberFilter.toLowerCase()) ||
+                                      (c.email || "").toLowerCase().includes(addMemberFilter.toLowerCase()))
+                                )
+                                .slice(0, 10)
+                                .map((c) => (
+                                  <button
+                                    key={c.id}
+                                    type="button"
+                                    onClick={() => handleAddMember(c.id)}
+                                    className="w-full flex items-center justify-between p-1.5 rounded-md hover:bg-teal-50 text-left text-xs text-slate-700 hover:text-teal-900 transition-colors"
+                                  >
+                                    <span className="truncate font-medium">{chatUserLabel(c)}</span>
+                                    <span className="text-[11px] text-teal-600 font-semibold shrink-0 ml-1">Add +</span>
+                                  </button>
+                                ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Participant List */}
+                      <div className="space-y-1">
+                        {activeParticipants.map((p) => {
+                          const isSelf = p.userId === myId;
+                          const u = p.user;
+                          const isOwnerRole = p.role === "OWNER";
+                          const isAdminRole = p.role === "ADMIN";
+
+                          return (
+                            <div
+                              key={p.userId}
+                              className="flex items-center justify-between p-2 rounded-lg hover:bg-slate-50 transition-colors group"
                             >
-                              <span className="material-symbols-outlined text-[14px]">close</span>
-                            </button>
-                          </div>
-                          <input
-                            type="text"
-                            value={addMemberFilter}
-                            onChange={(e) => setAddMemberFilter(e.target.value)}
-                            placeholder="Search colleagues..."
-                            className="w-full text-xs px-2.5 py-1.5 border border-slate-200 rounded-md bg-white focus:outline-none focus:ring-1 focus:ring-teal-500"
-                          />
-                          <div className="max-h-36 overflow-y-auto space-y-1 custom-scrollbar">
-                            {colleagues
-                              .filter(
-                                (c) =>
-                                  !activeParticipants.some((p) => p.userId === c.id) &&
-                                  (chatUserLabel(c).toLowerCase().includes(addMemberFilter.toLowerCase()) ||
-                                    (c.email || "").toLowerCase().includes(addMemberFilter.toLowerCase()))
-                              )
-                              .map((c) => (
-                                <button
-                                  key={c.id}
-                                  type="button"
-                                  onClick={() => handleAddMember(c.id)}
-                                  className="w-full text-left px-2 py-1.5 rounded hover:bg-white flex items-center justify-between text-xs text-slate-800 transition-colors"
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <div className="relative w-8 h-8 rounded-full bg-slate-100 text-slate-600 flex items-center justify-center text-xs font-bold shrink-0">
+                                  {chatUserInitials(u)}
+                                  <span
+                                    className={`absolute bottom-0 right-0 w-2 h-2 rounded-full border border-white ${
+                                      onlineUsers.has(p.userId) ? "bg-green-500" : "bg-slate-300"
+                                    }`}
+                                  />
+                                </div>
+                                <div className="min-w-0">
+                                  <p className="text-xs font-semibold text-slate-900 truncate">
+                                    {u ? chatUserLabel(u) : "Colleague"} {isSelf && <span className="text-slate-400 font-normal">(You)</span>}
+                                  </p>
+                                  <p className="text-[10px] text-slate-400 truncate">{u?.email || u?.username || "Staff"}</p>
+                                </div>
+                              </div>
+
+                              <div className="flex items-center gap-1.5 shrink-0 ml-2">
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider ${
+                                    isOwnerRole
+                                      ? "bg-amber-100 text-amber-800"
+                                      : isAdminRole
+                                      ? "bg-teal-100 text-teal-800"
+                                      : "bg-slate-100 text-slate-600"
+                                  }`}
                                 >
-                                  <span className="truncate font-medium">{chatUserLabel(c)}</span>
-                                  <span className="text-[11px] text-teal-600 font-semibold shrink-0 ml-1">Add +</span>
+                                  {p.role}
+                                </span>
+
+                                {/* Remove / Leave action */}
+                                {!isOwnerRole && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRemoveMember(p.userId)}
+                                    className="opacity-0 group-hover:opacity-100 p-1 text-slate-400 hover:text-red-600 rounded transition-opacity"
+                                    title={isSelf ? "Leave group" : "Remove member"}
+                                  >
+                                    <span className="material-symbols-outlined text-[15px] block">
+                                      {isSelf ? "logout" : "person_remove"}
+                                    </span>
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* TAB 2: SHARED MEDIA */}
+                  {drawerTab === "media" && (
+                    <div className="space-y-3">
+                      {sharedAttachments.length === 0 ? (
+                        <p className="text-xs text-slate-400 text-center py-6 bg-slate-50 rounded-lg">
+                          No files or media shared yet.
+                        </p>
+                      ) : (
+                        <div className="space-y-2">
+                          {sharedAttachments.map((att, i) => {
+                            const isImg = att.mimeType?.startsWith("image/");
+                            return (
+                              <div
+                                key={i}
+                                className="flex items-center justify-between p-2 rounded-lg border border-slate-100 hover:border-slate-200 bg-slate-50/50 hover:bg-slate-50 transition-colors"
+                              >
+                                <div className="flex items-center gap-2.5 min-w-0">
+                                  <div
+                                    onClick={() => {
+                                      if (isImg) {
+                                        setLightboxMedia({
+                                          src: `/api/v1/files/${att.fileId}/download`,
+                                          title: att.fileName,
+                                          fileId: att.fileId,
+                                        });
+                                      }
+                                    }}
+                                    className={`w-9 h-9 rounded-md flex items-center justify-center shrink-0 cursor-pointer ${
+                                      isImg ? "bg-teal-600 text-white" : "bg-slate-200 text-slate-700"
+                                    }`}
+                                  >
+                                    <span className="material-symbols-outlined text-[18px]">
+                                      {isImg ? "image" : "description"}
+                                    </span>
+                                  </div>
+                                  <div className="min-w-0">
+                                    <p className="text-xs font-semibold text-slate-800 truncate" title={att.fileName}>
+                                      {att.fileName}
+                                    </p>
+                                    <p className="text-[10px] text-slate-400">
+                                      {att.sizeBytes / (1024 * 1024) < 1
+                                        ? `${(att.sizeBytes / 1024).toFixed(1)} KB`
+                                        : `${(att.sizeBytes / (1024 * 1024)).toFixed(1)} MB`}
+                                    </p>
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => downloadFile(att.fileId, att.fileName)}
+                                  className="p-1.5 text-slate-400 hover:text-teal-600 rounded-full hover:bg-slate-200/60 transition-colors shrink-0 ml-1"
+                                  title="Download file"
+                                >
+                                  <span className="material-symbols-outlined text-[16px] block">download</span>
                                 </button>
-                              ))}
-                          </div>
+                              </div>
+                            );
+                          })}
                         </div>
                       )}
                     </div>
                   )}
 
-                  {/* Participant List */}
-                  <div className="space-y-1">
-                    {activeParticipants.map((p) => {
-                      const isSelf = p.userId === myId;
-                      const u = p.user;
-                      const isOwnerRole = p.role === "OWNER";
-                      const isAdminRole = p.role === "ADMIN";
+                  {/* Channel Management Actions */}
+                  <div className="pt-4 border-t border-slate-200 space-y-2">
+                    {canEditGroup && (
+                      <button
+                        type="button"
+                        onClick={handleOpenEditGroup}
+                        className="w-full flex items-center justify-center gap-2 py-2 px-3 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors"
+                      >
+                        <span className="material-symbols-outlined text-[16px]">edit</span>
+                        Edit Channel Details
+                      </button>
+                    )}
 
-                      return (
-                        <div
-                          key={p.userId}
-                          className="flex items-center justify-between p-2 rounded-lg hover:bg-slate-50 transition-colors group"
-                        >
-                          <div className="flex items-center gap-2.5 min-w-0">
-                            <div className="relative w-8 h-8 rounded-full bg-slate-100 text-slate-600 flex items-center justify-center text-xs font-bold shrink-0">
-                              {chatUserInitials(u)}
-                              <span
-                                className={`absolute bottom-0 right-0 w-2 h-2 rounded-full border border-white ${
-                                  onlineUsers.has(p.userId) ? "bg-green-500" : "bg-slate-300"
-                                }`}
-                              />
-                            </div>
-                            <div className="min-w-0">
-                              <p className="text-xs font-semibold text-slate-900 truncate">
-                                {u ? chatUserLabel(u) : "Colleague"} {isSelf && <span className="text-slate-400 font-normal">(You)</span>}
-                              </p>
-                              <p className="text-[10px] text-slate-400 truncate">{u?.email || u?.username || "Staff"}</p>
-                            </div>
-                          </div>
-
-                          <div className="flex items-center gap-1.5 shrink-0 ml-2">
-                            <span
-                              className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider ${
-                                isOwnerRole
-                                  ? "bg-amber-100 text-amber-800"
-                                  : isAdminRole
-                                  ? "bg-teal-100 text-teal-800"
-                                  : "bg-slate-100 text-slate-600"
-                              }`}
-                            >
-                              {p.role}
-                            </span>
-
-                            {/* Remove / Leave action */}
-                            {activeConversation.type === "GROUP" && !isOwnerRole && (
-                              <button
-                                type="button"
-                                onClick={() => handleRemoveMember(p.userId)}
-                                className="opacity-0 group-hover:opacity-100 p-1 text-slate-400 hover:text-red-600 rounded transition-opacity"
-                                title={isSelf ? "Leave group" : "Remove member"}
-                              >
-                                <span className="material-symbols-outlined text-[15px] block">
-                                  {isSelf ? "logout" : "person_remove"}
-                                </span>
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })}
+                    {canDeleteGroup ? (
+                      <button
+                        type="button"
+                        onClick={handleOpenDeleteGroup}
+                        className="w-full flex items-center justify-center gap-2 py-2 px-3 text-xs font-semibold text-red-600 bg-red-50 hover:bg-red-100 border border-red-200/80 rounded-lg transition-colors"
+                      >
+                        <span className="material-symbols-outlined text-[16px]">delete</span>
+                        Delete Channel
+                      </button>
+                    ) : isAgencyChannel ? (
+                      <div className="text-center py-1.5 px-2 bg-slate-50 rounded-lg text-[11px] text-slate-400 border border-slate-100">
+                        Default agency channel cannot be deleted
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveMember(myId)}
+                        className="w-full flex items-center justify-center gap-2 py-2 px-3 text-xs font-semibold text-red-600 bg-red-50 hover:bg-red-100 border border-red-200/80 rounded-lg transition-colors"
+                      >
+                        <span className="material-symbols-outlined text-[16px]">logout</span>
+                        Leave Group
+                      </button>
+                    )}
                   </div>
-                </div>
-              )}
-
-              {/* TAB 2: SHARED MEDIA */}
-              {drawerTab === "media" && (
-                <div className="space-y-3">
-                  {sharedAttachments.length === 0 ? (
-                    <p className="text-xs text-slate-400 text-center py-6 bg-slate-50 rounded-lg">
-                      No files or media shared yet.
-                    </p>
-                  ) : (
-                    <div className="space-y-2">
-                      {sharedAttachments.map((att, i) => {
-                        const isImg = att.mimeType?.startsWith("image/");
-                        return (
-                          <div
-                            key={i}
-                            className="flex items-center justify-between p-2 rounded-lg border border-slate-100 hover:border-slate-200 bg-slate-50/50 hover:bg-slate-50 transition-colors"
-                          >
-                            <div className="flex items-center gap-2.5 min-w-0">
-                              <div
-                                onClick={() => {
-                                  if (isImg) {
-                                    setLightboxMedia({
-                                      src: `/api/v1/files/${att.fileId}/download`,
-                                      title: att.fileName,
-                                      fileId: att.fileId,
-                                    });
-                                  }
-                                }}
-                                className={`w-9 h-9 rounded-md flex items-center justify-center shrink-0 cursor-pointer ${
-                                  isImg ? "bg-teal-600 text-white" : "bg-slate-200 text-slate-700"
-                                }`}
-                              >
-                                <span className="material-symbols-outlined text-[18px]">
-                                  {isImg ? "image" : "description"}
-                                </span>
-                              </div>
-                              <div className="min-w-0">
-                                <p className="text-xs font-semibold text-slate-800 truncate" title={att.fileName}>
-                                  {att.fileName}
-                                </p>
-                                <p className="text-[10px] text-slate-400">
-                                  {att.sizeBytes / (1024 * 1024) < 1
-                                    ? `${(att.sizeBytes / 1024).toFixed(1)} KB`
-                                    : `${(att.sizeBytes / (1024 * 1024)).toFixed(1)} MB`}
-                                </p>
-                              </div>
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => downloadFile(att.fileId, att.fileName)}
-                              className="p-1.5 text-slate-400 hover:text-teal-600 rounded-full hover:bg-slate-200/60 transition-colors shrink-0 ml-1"
-                              title="Download file"
-                            >
-                              <span className="material-symbols-outlined text-[16px] block">download</span>
-                            </button>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
+                </>
               )}
             </div>
           </aside>
@@ -3296,6 +3973,140 @@ export default function ChatPage() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* ── Edit Group Modal ─────────────────────────────────────────────── */}
+      {isEditGroupModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-150">
+          <div className="bg-white rounded-xl shadow-2xl border border-slate-200 max-w-md w-full flex flex-col max-h-[90vh] overflow-hidden">
+            {/* Modal Header */}
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+              <div className="flex items-center gap-2">
+                <span className="material-symbols-outlined text-teal-600 text-[22px]">edit_note</span>
+                <h3 className="font-bold text-slate-900 text-base">Edit Channel Details</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsEditGroupModalOpen(false)}
+                className="text-slate-400 hover:text-slate-700"
+              >
+                <span className="material-symbols-outlined text-[20px]">close</span>
+              </button>
+            </div>
+
+            {/* Modal Form */}
+            <form onSubmit={handleSaveGroupEdit} className="flex-1 overflow-y-auto custom-scrollbar p-5 space-y-4">
+              {editGroupError && (
+                <div className="p-2.5 rounded-lg bg-red-50 text-red-700 border border-red-200 text-xs">
+                  {editGroupError}
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
+                  Channel Name <span className="text-red-500">*</span>
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={editGroupTitle}
+                  onChange={(e) => setEditGroupTitle(e.target.value)}
+                  placeholder="e.g. Investigations Team"
+                  className="w-full text-sm px-3 py-2 rounded-lg border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-teal-500 text-slate-900"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
+                  Description <span className="text-slate-400 font-normal">(Optional)</span>
+                </label>
+                <textarea
+                  rows={3}
+                  value={editGroupDesc}
+                  onChange={(e) => setEditGroupDesc(e.target.value)}
+                  placeholder="Purpose of this channel..."
+                  className="w-full text-sm px-3 py-2 rounded-lg border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-teal-500 text-slate-900 resize-none"
+                />
+              </div>
+
+              {/* Modal Buttons */}
+              <div className="pt-3 border-t border-slate-200 flex items-center justify-end gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setIsEditGroupModalOpen(false)}
+                  className="px-4 py-2 rounded-lg text-xs font-semibold text-slate-600 hover:bg-slate-100 transition-colors"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={!editGroupTitle.trim() || editGroupBusy}
+                  className="px-4 py-2 rounded-lg text-xs font-semibold bg-teal-600 hover:bg-teal-700 text-white disabled:opacity-50 transition-colors shadow-xs flex items-center gap-1.5"
+                >
+                  {editGroupBusy ? (
+                    <>
+                      <span className="material-symbols-outlined text-[16px] animate-spin">progress_activity</span>
+                      Saving...
+                    </>
+                  ) : (
+                    "Save Changes"
+                  )}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ── Delete Group Confirmation Modal ─────────────────────────────── */}
+      {isDeleteGroupModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-150">
+          <div className="bg-white rounded-xl shadow-2xl border border-red-100 max-w-md w-full flex flex-col overflow-hidden">
+            <div className="p-5 text-center space-y-3">
+              <div className="w-12 h-12 rounded-full bg-red-100 text-red-600 mx-auto flex items-center justify-center shadow-xs">
+                <span className="material-symbols-outlined text-[28px]">delete_forever</span>
+              </div>
+              <div>
+                <h3 className="font-bold text-slate-900 text-base">Delete Channel</h3>
+                <p className="text-xs text-slate-500 mt-1.5 px-4 leading-relaxed">
+                  Are you sure you want to permanently delete <strong className="text-slate-800">{channelTitle}</strong>? All message history and shared files will be deleted for all participants. This action cannot be undone.
+                </p>
+              </div>
+
+              {deleteGroupError && (
+                <div className="p-2.5 rounded-lg bg-red-50 text-red-700 border border-red-200 text-xs text-left">
+                  {deleteGroupError}
+                </div>
+              )}
+            </div>
+
+            <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => setIsDeleteGroupModalOpen(false)}
+                disabled={deleteGroupBusy}
+                className="px-4 py-2 rounded-lg text-xs font-semibold text-slate-600 hover:bg-slate-200 transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDeleteGroup}
+                disabled={deleteGroupBusy}
+                className="px-4 py-2 rounded-lg text-xs font-semibold bg-red-600 hover:bg-red-700 text-white disabled:opacity-50 transition-colors shadow-xs flex items-center gap-1.5"
+              >
+                {deleteGroupBusy ? (
+                  <>
+                    <span className="material-symbols-outlined text-[16px] animate-spin">progress_activity</span>
+                    Deleting...
+                  </>
+                ) : (
+                  "Delete Channel"
+                )}
+              </button>
+            </div>
           </div>
         </div>
       )}

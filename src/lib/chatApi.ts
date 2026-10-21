@@ -22,6 +22,8 @@ export type ChatConversation = {
   type: 'DIRECT' | 'GROUP';
   title?: string | null;
   description?: string | null;
+  createdBy?: string | null;
+  metadata?: any;
   lastMessageId?: string | null;
   lastMessageAt?: string | null;
   participants: ChatParticipant[];
@@ -108,6 +110,14 @@ export async function createGroupConversation(title: string, participantIds: str
     description: description || undefined,
     participantIds,
   });
+}
+
+export async function updateConversation(conversationId: string, data: { title?: string; description?: string }): Promise<ChatConversation> {
+  return apiPatch(`/api/v1/chat/conversations/${conversationId}`, data) as Promise<ChatConversation>;
+}
+
+export async function deleteConversation(conversationId: string): Promise<void> {
+  await apiDelete(`/api/v1/chat/conversations/${conversationId}`);
 }
 
 export async function fetchParticipants(conversationId: string): Promise<{ participants: ChatParticipant[] }> {

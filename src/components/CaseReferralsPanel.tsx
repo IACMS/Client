@@ -1,4 +1,5 @@
 import { FormEvent, useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { ApiError, apiGet, apiPost } from "@/lib/api";
 import ReferralActions from "@/components/ReferralActions";
@@ -56,6 +57,24 @@ function ReferralsList({
   const [rows, setRows] = useState<ApiReferral[]>([]);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState<string | null>(null);
+  const navigate = useNavigate();
+  const [chatBusyId, setChatBusyId] = useState<string | null>(null);
+
+  const handleOpenReferralChat = async (referralId: string) => {
+    setChatBusyId(referralId);
+    try {
+      const res = (await apiPost(`/api/v1/chat/conversations/referral/${encodeURIComponent(referralId)}`, {})) as {
+        conversation?: { id: string };
+      };
+      if (res?.conversation?.id) {
+        navigate(`/chat?conversationId=${encodeURIComponent(res.conversation.id)}`);
+      }
+    } catch (err: unknown) {
+      alert(err instanceof ApiError ? err.message : "Failed to open referral chat");
+    } finally {
+      setChatBusyId(null);
+    }
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -159,14 +178,28 @@ function ReferralsList({
                 </div>
               </div>
             )}
-            <div className="mt-3">
-              <ReferralActions
-                referral={r}
-                actorTenantId={actorTenantId}
-                userId={userId}
-                layout="stack"
-                onUpdated={onRefresh}
-              />
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={chatBusyId === r.id}
+                onClick={() => void handleOpenReferralChat(r.id)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold border-teal-500 bg-teal-50 text-teal-800 hover:bg-teal-100 hover:border-teal-600 transition-colors shadow-2xs cursor-pointer disabled:opacity-50"
+                title="Open inter-agency collaboration chat for this referral"
+              >
+                <span className={`material-symbols-outlined text-[15px] ${chatBusyId === r.id ? "animate-spin" : "text-teal-600"}`}>
+                  {chatBusyId === r.id ? "progress_activity" : "forum"}
+                </span>
+                <span>{chatBusyId === r.id ? "Connecting..." : "Referral Chat"}</span>
+              </button>
+              <div className="flex-1 min-w-[200px]">
+                <ReferralActions
+                  referral={r}
+                  actorTenantId={actorTenantId}
+                  userId={userId}
+                  layout="stack"
+                  onUpdated={onRefresh}
+                />
+              </div>
             </div>
           </li>
         );
@@ -204,6 +237,8 @@ export default function CaseReferralsPanel({
   const [toTenantId, setToTenantId] = useState("");
   const [toTenantDepts, setToTenantDepts] = useState<DepartmentOption[]>([]);
   const [loadingToDepts, setLoadingToDepts] = useState(false);
+  const [partnerTenantName, setPartnerTenantName] = useState("");
+  const [validatingPartner, setValidatingPartner] = useState(false);
   const [workflowId, setWorkflowId] = useState("");
   const [assignedToUserId, setAssignedToUserId] = useState("");
   const [assignBusy, setAssignBusy] = useState(false);
@@ -321,52 +356,85 @@ export default function CaseReferralsPanel({
     };
   }, [pendingInboundAssignment]);
 
-  async function handleSubmit(e: FormEvent) {
-    e.preventDefault();
-    const code = partnerCode.trim().toUpperCase();
+  async function handleValidatePartner(explicitCode?: string) {
+    const code = (explicitCode ?? partnerCode).trim().toUpperCase();
     if (!code) {
       setMsg(t("modals.referral.partnerRequired"));
-      return;
+      return null;
     }
+    setValidatingPartner(true);
     setMsg(null);
-    setSubmitting(true);
     try {
       const v = (await apiGet(
         `/api/v1/tenants/validate/${encodeURIComponent(code)}`,
       )) as {
         valid?: boolean;
-        tenant?: { id: string };
+        tenant?: { id: string; name?: string; code?: string };
+        departments?: DepartmentOption[];
       };
       const resolvedToTenantId = v.tenant?.id;
       if (!v.valid || !resolvedToTenantId) {
         setMsg(t("modals.referral.unknownTenant"));
-        setSubmitting(false);
-        return;
+        setToTenantId("");
+        setToTenantDepts([]);
+        setToDepartmentId("");
+        setPartnerTenantName("");
+        return null;
       }
       if (resolvedToTenantId === fromTenantId) {
         setMsg(t("modals.referral.partnerMustDiffer"));
-        setSubmitting(false);
-        return;
-      }
-      // Load that tenant's departments into the dropdown
-      if (resolvedToTenantId !== toTenantId) {
-        setToTenantId(resolvedToTenantId);
+        setToTenantId("");
+        setToTenantDepts([]);
         setToDepartmentId("");
-        setSubmitting(false);
-        setMsg(
-          "Partner tenant found! Select the receiving department below, then submit again.",
-        );
-        return;
+        setPartnerTenantName("");
+        return null;
       }
-      if (!fromDepartmentId || !toDepartmentId) {
-        setMsg("Select both the sending and receiving department.");
-        setSubmitting(false);
-        return;
+      setToTenantId(resolvedToTenantId);
+      setPartnerTenantName(v.tenant?.name || code);
+      if (Array.isArray(v.departments) && v.departments.length > 0) {
+        setToTenantDepts(v.departments);
       }
+      return { resolvedToTenantId, departments: v.departments };
+    } catch (err) {
+      setMsg(
+        err instanceof ApiError ? err.message : t("modals.referral.unknownTenant"),
+      );
+      setToTenantId("");
+      setToTenantDepts([]);
+      setToDepartmentId("");
+      setPartnerTenantName("");
+      return null;
+    } finally {
+      setValidatingPartner(false);
+    }
+  }
+
+  async function handleSubmit(e: FormEvent) {
+    e.preventDefault();
+    setMsg(null);
+
+    let activeToTenantId = toTenantId;
+    if (!activeToTenantId) {
+      const res = await handleValidatePartner();
+      if (!res) return;
+      activeToTenantId = res.resolvedToTenantId;
+      setMsg(
+        "Partner agency found! Select the receiving department below, then submit again.",
+      );
+      return;
+    }
+
+    if (!fromDepartmentId || !toDepartmentId) {
+      setMsg("Select both the sending and receiving department.");
+      return;
+    }
+
+    setSubmitting(true);
+    try {
       await apiPost("/api/v1/referrals", {
         caseId,
         fromTenantId,
-        toTenantId: resolvedToTenantId,
+        toTenantId: activeToTenantId,
         fromDepartmentId,
         toDepartmentId,
         referredBy: userId,
@@ -376,6 +444,8 @@ export default function CaseReferralsPanel({
       setReason("");
       setToDepartmentId("");
       setToTenantId("");
+      setToTenantDepts([]);
+      setPartnerTenantName("");
       setListVersion((x) => x + 1);
       setMsg(t("modals.referral.created"));
     } catch (err) {
@@ -445,10 +515,58 @@ export default function CaseReferralsPanel({
               {msg}
             </p>
           )}
+          {/* Partner Organization Code */}
+          <div>
+            <label
+              className="block text-xs font-semibold text-slate-600 mb-1"
+              htmlFor="ref-code"
+            >
+              {t("modals.referral.partnerCode")}
+            </label>
+            <div className="flex gap-2">
+              <input
+                id="ref-code"
+                className="flex-1 border border-slate-200 rounded-lg px-3 py-2 text-sm font-mono uppercase"
+                value={partnerCode}
+                onChange={(e) => {
+                  setPartnerCode(e.target.value);
+                  if (toTenantId) {
+                    setToTenantId("");
+                    setToTenantDepts([]);
+                    setToDepartmentId("");
+                    setPartnerTenantName("");
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    void handleValidatePartner();
+                  }
+                }}
+                placeholder="e.g. PARTNER-ORG"
+              />
+              <button
+                type="button"
+                onClick={() => void handleValidatePartner()}
+                disabled={validatingPartner || !partnerCode.trim()}
+                className="px-4 py-2 text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 rounded-lg disabled:opacity-50 transition-colors"
+              >
+                {validatingPartner ? "Verifying…" : "Find Agency"}
+              </button>
+            </div>
+            {partnerTenantName && (
+              <p className="text-xs text-teal-700 font-medium mt-1.5 flex items-center gap-1">
+                <span className="material-symbols-outlined text-[16px] text-teal-600">check_circle</span>
+                Partner verified: <strong>{partnerTenantName}</strong>
+              </p>
+            )}
+          </div>
+
+          {/* Department Selection */}
           <div className="grid sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-semibold text-slate-600 mb-1">
-                From department
+                From department (referring agency)
               </label>
               <select
                 className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm"
@@ -465,10 +583,10 @@ export default function CaseReferralsPanel({
             </div>
             <div>
               <label className="block text-xs font-semibold text-slate-600 mb-1">
-                To department
+                To department (receiving agency)
                 {toTenantId && (
                   <span className="ml-1 text-teal-600 font-normal">
-                    (partner tenant loaded)
+                    ({toTenantDepts.length} available)
                   </span>
                 )}
               </label>
@@ -477,12 +595,14 @@ export default function CaseReferralsPanel({
                   className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm"
                   value={toDepartmentId}
                   onChange={(e) => setToDepartmentId(e.target.value)}
-                  disabled={loadingToDepts}
+                  disabled={loadingToDepts || validatingPartner}
                 >
                   <option value="">
                     {loadingToDepts
                       ? "Loading departments…"
-                      : "Select receiving department"}
+                      : toTenantDepts.length === 0
+                        ? "No active departments found"
+                        : "Select receiving department"}
                   </option>
                   {toTenantDepts.map((dept) => (
                     <option key={dept.id} value={dept.id}>
@@ -491,27 +611,11 @@ export default function CaseReferralsPanel({
                   ))}
                 </select>
               ) : (
-                <p className="text-xs text-slate-500 italic">
-                  Enter the partner tenant code and validate first — department
-                  dropdown will appear here.
-                </p>
+                <div className="border border-dashed border-slate-200 bg-slate-50/50 rounded-lg px-3 py-2 text-xs text-slate-500 italic">
+                  Enter and verify the partner organization code above to view receiving departments.
+                </div>
               )}
             </div>
-          </div>
-          <div>
-            <label
-              className="block text-xs font-semibold text-slate-600 mb-1"
-              htmlFor="ref-code"
-            >
-              {t("modals.referral.partnerCode")}
-            </label>
-            <input
-              id="ref-code"
-              className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm font-mono uppercase"
-              value={partnerCode}
-              onChange={(e) => setPartnerCode(e.target.value)}
-              placeholder="e.g. PARTNER-ORG"
-            />
           </div>
           <div>
             <label
@@ -529,7 +633,7 @@ export default function CaseReferralsPanel({
           </div>
           <button
             type="submit"
-            disabled={submitting}
+            disabled={submitting || validatingPartner}
             className="bg-primary-container text-white text-sm font-semibold px-4 py-2 rounded-lg disabled:opacity-50"
           >
             {submitting

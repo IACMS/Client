@@ -1,7 +1,7 @@
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ApiError, isAbortError } from "@/lib/api";
+import { ApiError, apiPost, isAbortError } from "@/lib/api";
 import { useSession } from "@/context/SessionContext";
 import { useTenantApi } from "@/lib/tenantApi";
 import ForbiddenView from "@/components/ForbiddenView";
@@ -28,6 +28,24 @@ export default function ReferralsPage() {
   const { t } = useTranslation();
   const { user } = useSession();
   const { tenantId, get } = useTenantApi();
+  const navigate = useNavigate();
+  const [chatBusyId, setChatBusyId] = useState<string | null>(null);
+
+  const handleOpenReferralChat = async (referralId: string) => {
+    setChatBusyId(referralId);
+    try {
+      const res = (await apiPost(`/api/v1/chat/conversations/referral/${encodeURIComponent(referralId)}`, {})) as {
+        conversation?: { id: string };
+      };
+      if (res?.conversation?.id) {
+        navigate(`/chat?conversationId=${encodeURIComponent(res.conversation.id)}`);
+      }
+    } catch (err: unknown) {
+      alert(err instanceof ApiError ? err.message : "Failed to open referral chat");
+    } finally {
+      setChatBusyId(null);
+    }
+  };
   const [rows, setRows] = useState<ApiReferral[]>([]);
   const [loadState, setLoadState] = useState<
     "loading" | "ok" | "error" | "forbidden"
@@ -279,12 +297,26 @@ export default function ReferralsPage() {
                                 onUpdated={() => void loadReferrals()}
                               />
                             )}
-                            <Link
-                              to={`/cases/${encodeURIComponent(r.caseId)}`}
-                              className="text-primary text-sm font-semibold hover:underline"
-                            >
-                              {t("referrals.openCase")}
-                            </Link>
+                            <div className="flex items-center gap-2.5">
+                              <button
+                                type="button"
+                                disabled={chatBusyId === r.id}
+                                onClick={() => void handleOpenReferralChat(r.id)}
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-xs font-semibold border-teal-500 bg-teal-50 text-teal-800 hover:bg-teal-100 hover:border-teal-600 transition-colors shadow-2xs cursor-pointer disabled:opacity-50"
+                                title="Open inter-agency collaboration chat for this referral"
+                              >
+                                <span className={`material-symbols-outlined text-[15px] ${chatBusyId === r.id ? "animate-spin" : "text-teal-600"}`}>
+                                  {chatBusyId === r.id ? "progress_activity" : "forum"}
+                                </span>
+                                <span>{chatBusyId === r.id ? "Connecting..." : "Referral Chat"}</span>
+                              </button>
+                              <Link
+                                to={`/cases/${encodeURIComponent(r.caseId)}`}
+                                className="text-primary text-sm font-semibold hover:underline"
+                              >
+                                {t("referrals.openCase")}
+                              </Link>
+                            </div>
                           </div>
                         </td>
                       </tr>

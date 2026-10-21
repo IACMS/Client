@@ -186,6 +186,7 @@ export async function uploadLargeFile(
       totalSize,
       totalChunks,
       chunkSize,
+      ...(opts.compress != null ? { compress: opts.compress } : {}),
     },
     { signal },
   )) as { uploadId: string };

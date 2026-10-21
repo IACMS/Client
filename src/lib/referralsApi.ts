@@ -75,3 +75,24 @@ export function referralDirection(
   if (from === actorTenantId) return "outgoing";
   return "other";
 }
+
+export async function getReferralConversation(
+  apiGet: (path: string) => Promise<unknown>,
+  referralId: string,
+) {
+  return apiGet(`/api/v1/chat/conversations/referral/${encodeURIComponent(referralId)}`) as Promise<{
+    exists: boolean;
+    isParticipant?: boolean;
+    conversation?: { id: string } | null;
+  }>;
+}
+
+export async function initiateReferralConversation(
+  apiPost: (path: string, body?: unknown) => Promise<unknown>,
+  referralId: string,
+) {
+  return apiPost(`/api/v1/chat/conversations/referral/${encodeURIComponent(referralId)}`, {}) as Promise<{
+    created: boolean;
+    conversation: { id: string };
+  }>;
+}
