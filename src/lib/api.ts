@@ -144,6 +144,35 @@ async function refreshAccessToken(): Promise<boolean> {
   const rt = getRefreshToken();
   if (!rt) return false;
   try {
+    // 1. Attempt standard OIDC refresh_token exchange first
+    const oidcIssuer = (import.meta.env.VITE_OIDC_ISSUER as string) || "http://localhost:3001";
+    const clientId = (import.meta.env.VITE_OIDC_CLIENT_ID as string) || "iacms_portal";
+    try {
+      const oidcBody = new URLSearchParams({
+        grant_type: "refresh_token",
+        client_id: clientId,
+        refresh_token: rt,
+      });
+      const oidcRes = await fetch(`${oidcIssuer.replace(/\/$/, "")}/oauth/token`, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: oidcBody.toString(),
+      });
+      if (oidcRes.ok) {
+        const oidcData = (await oidcRes.json().catch(() => null)) as {
+          access_token?: string;
+          refresh_token?: string;
+        } | null;
+        if (oidcData?.access_token) {
+          setStoredTokens(oidcData.access_token, oidcData.refresh_token ?? rt);
+          return true;
+        }
+      }
+    } catch {
+      // Fallback to legacy HMAC refresh below
+    }
+
+    // 2. Fallback to legacy HMAC session refresh
     const base = getApiBase();
     const res = await fetch(`${base}/api/v1/auth/refresh`, {
       method: "POST",

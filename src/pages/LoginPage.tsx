@@ -5,6 +5,7 @@ import LanguageSwitcher from "@/components/LanguageSwitcher";
 import { StubNavItem } from "@/components/StubNavItem";
 import { useSession } from "@/context/SessionContext";
 import { ApiError, apiPost, persistAuthTokensFromResponse } from "@/lib/api";
+import { initiateOidcLogin } from "@/lib/oidc";
 
 const BRAND_PATTERN =
   "https://lh3.googleusercontent.com/aida-public/AB6AXuAeQWu8uDOUDIBHFNGG48Xom1xvOzeaOko60cXFxqIuh3JS2xFCfWvxOycITRH7rZNYZXQq__PiVZJzmC7x7LwQyGArEA_7lgNdjhuWlTCUnybY4OE1vONGiFUkIql0pZgPjlMUrgIer44X2gJXP2iVVxU-p9tiWWlehWiAiEqbIDEc2b_oL5UJDAlscBl4E1Qstm-IgydRdmZTSPQHTxUy6Nn4KII14nDqsVI5_PcybX2255Is17ZCOAokJneVoYHp8L3KD8k-zFE";
@@ -111,6 +112,25 @@ export default function LoginPage() {
                 {t("auth.secureAccessIntro")}
               </p>
             </header>
+
+            {/* Central OIDC Single Sign-On Button */}
+            <button
+              type="button"
+              onClick={() => initiateOidcLogin(fromPath)}
+              className="w-full bg-slate-900 text-white hover:bg-slate-800 active:scale-[0.98] py-3.5 px-4 rounded-lg text-sm font-semibold transition-all flex items-center justify-center gap-2 mb-5 shadow-sm border border-slate-700"
+            >
+              <span className="material-symbols-outlined text-xl text-sky-400">shield_lock</span>
+              <span>Sign in with Central IAM (SSO)</span>
+            </button>
+
+            <div className="relative flex items-center justify-center mb-5">
+              <div className="border-t border-surface-variant w-full" />
+              <span className="bg-surface-container-lowest px-3 text-xs text-on-surface-variant uppercase tracking-wider font-medium shrink-0">
+                Or continue with password
+              </span>
+              <div className="border-t border-surface-variant w-full" />
+            </div>
+
             <form className="space-y-4 sm:space-y-5" onSubmit={handleSubmit}>
               <div className="space-y-2">
                 <label className="font-label-caps text-label-caps text-on-surface-variant uppercase text-xs tracking-wide" htmlFor="tenant_code">

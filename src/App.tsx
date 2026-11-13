@@ -8,6 +8,7 @@ import CasesLayout from "./layouts/CasesLayout";
 import DashboardLayout from "./layouts/DashboardLayout";
 import HomePage from "./pages/HomePage";
 import LoginPage from "./pages/LoginPage";
+import AuthCallbackPage from "./pages/AuthCallbackPage";
 import RegisterPage from "./pages/RegisterPage";
 import TenantRegisterPage from "./pages/TenantRegisterPage";
 import ForgotPasswordPage from "./pages/ForgotPasswordPage";
@@ -81,6 +82,7 @@ export default function App() {
       <Routes>
         <Route path="/" element={<HomePage />} />
         <Route path="/login" element={<LoginPage />} />
+        <Route path="/auth/callback" element={<AuthCallbackPage />} />
         <Route path="/register" element={<RegisterPage />} />
         <Route path="/register-organization" element={<TenantRegisterPage />} />
         <Route path="/forgot-password" element={<ForgotPasswordPage />} />

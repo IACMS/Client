@@ -38,6 +38,16 @@ export default defineConfig({
           });
         },
       },
+      "/oauth": {
+        target: "http://127.0.0.1:3000",
+        changeOrigin: true,
+        secure: false,
+        configure: (proxy) => {
+          proxy.on("error", (err) => {
+            console.error("[Vite proxy] IAM OAuth unreachable:", err.message);
+          });
+        },
+      },
       "/ws": {
         target: "ws://127.0.0.1:3000",
         ws: true,
