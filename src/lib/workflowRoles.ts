@@ -1,50 +1,46 @@
 import { apiGet } from "@/lib/api";
 
+/**
+ * An agency role from IAM, for workflow pickers and case UI. Workflows store role KEYS (`allowedRoles`), which is what
+ * the IAM access token carries, so `id` is the key; `label` is IAM's display name.
+ */
 export type RbacRoleRow = {
   id: string;
   name: string;
+  label?: string;
   description?: string | null;
   tenantId?: string | null;
   isSystemRole?: boolean;
 };
 
-/** Platform operator — not used in operational case workflows / step permissions. */
-const EXCLUDED_FROM_WORKFLOW_CASE_ROLES = new Set(["system_admin", "intake_specialist"]);
+/** IACMS operator staff — never part of agency case workflows. */
+const EXCLUDED_FROM_WORKFLOW_CASE_ROLES = new Set(["platform_operator"]);
 
 /** Human-readable label for workflow pickers and case UI. */
 export function humanizeRoleName(name: string): string {
   const s = String(name || "").trim();
   if (!s) return "";
-  return s.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+  return s.replace(/[_.-]/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
-export async function fetchRbacRoles(options?: { tenantId?: string }): Promise<RbacRoleRow[]> {
+/** Roles of the caller's agency (IAM, through GET /api/v1/roles). */
+// eslint-disable-next-line @typescript-eslint/no-unused-vars
+export async function fetchRbacRoles(_options?: { tenantId?: string }): Promise<RbacRoleRow[]> {
+  // Always the caller's agency (the IAM token names it); the option is accepted for older call sites.
   try {
-    const qs =
-      options?.tenantId &&
-      typeof options.tenantId === "string" &&
-      options.tenantId.length > 0
-        ? `?tenantId=${encodeURIComponent(options.tenantId)}`
-        : "";
-    const raw = (await apiGet(`/api/v1/rbac/roles${qs}`)) as { roles?: Record<string, unknown>[] };
-    const arr = Array.isArray(raw.roles) ? raw.roles : [];
+    const raw = (await apiGet("/api/v1/roles")) as { items?: Record<string, unknown>[] };
+    const arr = Array.isArray(raw.items) ? raw.items : [];
     return arr
       .map((row): RbacRoleRow | null => {
-        const id = row.id != null ? String(row.id) : "";
-        const name = row.name != null ? String(row.name) : "";
-        if (!id || !name) return null;
-        const tenantRaw = row.tenantId ?? row.tenant_id;
+        const key = row.key != null ? String(row.key) : "";
+        if (!key) return null;
         return {
-          id,
-          name,
-          description:
-            typeof row.description === "string"
-              ? row.description
-              : row.description === null || row.description === undefined
-                ? null
-                : undefined,
-          tenantId: tenantRaw !== null && tenantRaw !== undefined ? String(tenantRaw) : null,
-          isSystemRole: Boolean(row.isSystemRole ?? row.is_system_role),
+          id: key,
+          name: key,
+          label: typeof row.name === "string" ? row.name : undefined,
+          description: typeof row.description === "string" ? row.description : null,
+          tenantId: row.organizationId != null ? String(row.organizationId) : null,
+          isSystemRole: false,
         };
       })
       .filter((r): r is RbacRoleRow => r !== null);
@@ -55,8 +51,7 @@ export async function fetchRbacRoles(options?: { tenantId?: string }): Promise<R
 
 /**
  * Roles usable when configuring workflow steps/transitions:
- * hides platform operators and deprecated per-tenant intake roles (use canonical `case_manager`).
- * Dedupes identical role names when multiple IDs exist — prefers global (`tenantId` null).
+ * hides the platform operator role; one entry per key.
  */
 export function prepareRolesForWorkflowPickers(roles: RbacRoleRow[]): RbacRoleRow[] {
   const usable = roles.filter((r) => r.name && !EXCLUDED_FROM_WORKFLOW_CASE_ROLES.has(r.name));
@@ -80,11 +75,9 @@ export function prepareRolesForWorkflowPickers(roles: RbacRoleRow[]): RbacRoleRo
   return [...seen.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
-export function roleNamesForIds(roles: RbacRoleRow[], ids: string[] | undefined | null): string[] {
-  if (!ids?.length) return [];
-  const map = new Map(roles.map((r) => [r.id, r.name]));
-  return ids.map((id) => {
-    const name = map.get(id);
-    return name ? humanizeRoleName(name) : `${id.slice(0, 8)}…`;
-  });
+/** Labels for role keys (IAM display name when known, else the humanized key). */
+export function roleNamesForIds(roles: RbacRoleRow[], keys: string[] | undefined | null): string[] {
+  if (!keys?.length) return [];
+  const map = new Map(roles.map((r) => [r.id, r.label ?? humanizeRoleName(r.name)]));
+  return keys.map((key) => map.get(key) ?? humanizeRoleName(key));
 }

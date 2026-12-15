@@ -34,7 +34,7 @@ export default function WorkflowStepCard({
   onDeleteTransition,
 }: Props) {
   const { t } = useTranslation();
-  const stepRoles = roleNamesForIds(rbacRoles, step.allowedRoleIds);
+  const stepRoles = roleNamesForIds(rbacRoles, step.allowedRoles);
   const isDraft = workflow.status === "DRAFT";
   const isEditable = isDraft && canConfigure;
   const outgoing = workflow.transitions.filter((tr) => tr.fromStepId === step.id);
@@ -96,7 +96,7 @@ export default function WorkflowStepCard({
         {outgoing.length === 0 && <p className="text-xs text-slate-400 italic">{t("common.none")}</p>}
         {outgoing.map((tr) => {
           const target = workflow.steps.find((s) => s.id === tr.toStepId);
-          const trRoles = roleNamesForIds(rbacRoles, tr.allowedRoleIds);
+          const trRoles = roleNamesForIds(rbacRoles, tr.allowedRoles);
           const lim = transitionLimitShort(tr);
           return (
             <div

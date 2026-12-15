@@ -1,4 +1,5 @@
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
+import { getStoredAccessToken } from "@/lib/api";
 import { Link, useSearchParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { ApiError, apiPost, isAbortError } from "@/lib/api";
@@ -711,7 +712,7 @@ export default function ChatPage() {
 
   // ── WebSocket & Realtime Events ──────────────────────────────────────────
   useEffect(() => {
-    const token = localStorage.getItem("iacms.accessToken") || "";
+    const token = getStoredAccessToken() || ""; // IAM access token (memory; see lib/oidc.ts)
     const wsClient = new ChatWebSocketClient(token);
     wsClient.connect();
     wsClientRef.current = wsClient;
@@ -1014,7 +1015,7 @@ export default function ChatPage() {
 
   const loadColleagues = useCallback(async () => {
     try {
-      const res = (await get("/api/v1/auth/users")) as { users: ChatUser[] } | ChatUser[];
+      const res = (await get("/api/v1/staff")) as { users: ChatUser[] } | ChatUser[];
       const list = Array.isArray(res) ? res : res.users || [];
       const others = list.filter((u: ChatUser) => u.id !== myId);
       setColleagues(others);

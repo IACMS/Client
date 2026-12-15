@@ -33,7 +33,7 @@ export type ApiCaseCurrentStep = {
   isInitial?: boolean;
   isFinal?: boolean;
   requiresAttachment?: boolean;
-  allowedRoleIds?: string[];
+  allowedRoles?: string[];
 };
 
 export type ApiCase = {

@@ -61,7 +61,7 @@ type AvailableAction = {
   name: string;
   toStepId: string;
   requiresComment: boolean;
-  allowedRoleIds?: string[];
+  allowedRoles?: string[];
   toStep?: { id: string; name: string; key: string } | null;
   timeLimitType?: string;
   timeLimitAmount?: number | null;
@@ -78,7 +78,7 @@ type CaseState = {
     isInitial: boolean;
     isFinal: boolean;
     requiresAttachment?: boolean;
-    allowedRoleIds?: string[];
+    allowedRoles?: string[];
   } | null;
   availableActions: AvailableAction[];
   history: CaseHistoryRow[];
@@ -340,7 +340,7 @@ export default function CaseDetailPage() {
     const ac = new AbortController();
     (async () => {
       try {
-        const raw = (await apiGet("/api/v1/auth/users", { signal: ac.signal })) as {
+        const raw = (await apiGet("/api/v1/staff", { signal: ac.signal })) as {
           users?: TenantUserOption[];
         };
         if (!ac.signal.aborted) setTenantUsers(raw.users ?? []);
@@ -607,9 +607,9 @@ export default function CaseDetailPage() {
   };
 
   const stepRoleLabels = useMemo(() => {
-    const ids = caseState?.currentStep?.allowedRoleIds;
+    const ids = caseState?.currentStep?.allowedRoles;
     return roleNamesForIds(rbacRoles, ids);
-  }, [caseState?.currentStep?.allowedRoleIds, rbacRoles]);
+  }, [caseState?.currentStep?.allowedRoles, rbacRoles]);
 
   const stepNameById = useMemo(() => {
     const steps = caseState?.workflowGuide?.steps;
@@ -1216,7 +1216,7 @@ export default function CaseDetailPage() {
                     <div className="flex flex-col gap-2">
                       {caseState.availableActions.map((action) => {
                         const restricted =
-                          Array.isArray(action.allowedRoleIds) && action.allowedRoleIds.length > 0;
+                          Array.isArray(action.allowedRoles) && action.allowedRoles.length > 0;
                         const deadlineBlocked =
                           action.timeLimitType === "DEADLINE" && Boolean(action.isPastDue);
                         const timingLine = transitionTimingCaption(action, t);
@@ -1255,7 +1255,7 @@ export default function CaseDetailPage() {
                             {restricted ? (
                               <p className="text-[10px] text-slate-500 px-1">
                                 {t("cases.detail.restricted", {
-                                  roles: roleNamesForIds(rbacRoles, action.allowedRoleIds).join(", "),
+                                  roles: roleNamesForIds(rbacRoles, action.allowedRoles).join(", "),
                                 })}
                               </p>
                             ) : null}

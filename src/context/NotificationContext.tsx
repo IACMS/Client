@@ -7,6 +7,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { getStoredAccessToken } from "@/lib/api";
 import { useSession } from "./SessionContext";
 import {
   enableBrowserPush,
@@ -103,7 +104,7 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!user?.id) return;
 
-    const token = localStorage.getItem("iacms.accessToken");
+    const token = getStoredAccessToken(); // IAM access token (memory; see lib/oidc.ts)
     if (!token) return;
 
     const ws = new ChatWebSocketClient(token);

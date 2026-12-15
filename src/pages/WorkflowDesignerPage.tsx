@@ -65,7 +65,7 @@ export default function WorkflowDesignerPage() {
       isInitial: step.isInitial,
       isFinal: step.isFinal,
       requiresAttachment: Boolean(step.requiresAttachment),
-      allowedRoleIds: step.allowedRoleIds ?? [],
+      allowedRoles: step.allowedRoles ?? [],
     });
     setStepModalOpen(true);
   }
@@ -88,7 +88,7 @@ export default function WorkflowDesignerPage() {
       fromStepId: t.fromStepId,
       toStepId: t.toStepId,
       requiresComment: t.requiresComment,
-      allowedRoleIds: t.allowedRoleIds ?? [],
+      allowedRoles: t.allowedRoles ?? [],
       timeLimitType: t.timeLimitType ?? "NONE",
       timeLimitAmount: t.timeLimitAmount ?? null,
       timeLimitUnit: t.timeLimitUnit ?? null,

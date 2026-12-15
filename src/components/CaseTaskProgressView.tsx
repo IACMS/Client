@@ -8,7 +8,7 @@ export type ProgressAvailableAction = {
   name: string;
   toStepId: string;
   requiresComment: boolean;
-  allowedRoleIds?: string[];
+  allowedRoles?: string[];
   toStep?: { id: string; name: string; key: string } | null;
   timeLimitType?: string;
   timeLimitAmount?: number | null;
@@ -320,7 +320,7 @@ export default function CaseTaskProgressView({
             ) : (
               <ul className="space-y-2">
                 {availableActions.map((action) => {
-                  const restricted = Array.isArray(action.allowedRoleIds) && action.allowedRoleIds.length > 0;
+                  const restricted = Array.isArray(action.allowedRoles) && action.allowedRoles.length > 0;
                   const deadlineBlocked = action.timeLimitType === "DEADLINE" && Boolean(action.isPastDue);
                   const timingLine = progressTimingCaption(action, t);
                   return (
@@ -354,7 +354,7 @@ export default function CaseTaskProgressView({
                       </button>
                       {restricted && (
                         <p className="text-[10px] text-slate-500 mt-1 px-1">
-                          Roles: {transitionRoleLabels(action.allowedRoleIds).join(", ") || "—"}
+                          Roles: {transitionRoleLabels(action.allowedRoles).join(", ") || "—"}
                         </p>
                       )}
                     </li>

@@ -1,4 +1,5 @@
 import { Link } from "react-router-dom";
+import { getIamConsoleUrl } from "@/lib/oidc";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useSession } from "@/context/SessionContext";
@@ -283,13 +284,16 @@ export default function PlatformDashboardPage() {
         </div>
         <div className="flex gap-2 flex-wrap items-center">
           <Can permission="platform:manage_tenants">
-            <Link
-              to="/register-organization"
+            <a
+              href={getIamConsoleUrl()}
+              target="_blank"
+              rel="noreferrer"
+              title="Agencies are organizations in IAM; approve their IACMS subscription there"
               className="px-4 py-2.5 bg-gradient-to-r from-teal-600 to-teal-700 hover:from-teal-700 hover:to-teal-800 text-white rounded-xl text-xs font-bold transition-all duration-200 inline-flex items-center gap-2 shadow-md hover:shadow-lg hover:-translate-y-0.5"
             >
               <span className="material-symbols-outlined text-base">add_business</span>
-              Register New Agency
-            </Link>
+              Agencies in IAM
+            </a>
             <Link
               to="/agencies"
               className="px-3.5 py-2.5 bg-white border border-slate-200 text-slate-700 hover:text-teal-700 hover:border-teal-300 rounded-xl text-xs font-semibold transition-all inline-flex items-center gap-1.5 shadow-sm hover:bg-teal-50/50"
@@ -297,13 +301,16 @@ export default function PlatformDashboardPage() {
               <span className="material-symbols-outlined text-base text-slate-500">domain</span>
               Agencies
             </Link>
-            <Link
-              to="/platform/users"
+            <a
+              href={getIamConsoleUrl()}
+              target="_blank"
+              rel="noreferrer"
+              title="Platform accounts are managed in IAM"
               className="px-3.5 py-2.5 bg-white border border-slate-200 text-slate-700 hover:text-teal-700 hover:border-teal-300 rounded-xl text-xs font-semibold transition-all inline-flex items-center gap-1.5 shadow-sm hover:bg-teal-50/50"
             >
               <span className="material-symbols-outlined text-base text-slate-500">manage_accounts</span>
-              Platform Users
-            </Link>
+              People in IAM
+            </a>
             <Link
               to="/platform/announcements"
               className="px-3 py-2.5 bg-white border border-slate-200 text-slate-700 hover:text-teal-700 hover:border-teal-300 rounded-xl text-xs font-semibold transition-all inline-flex items-center gap-1.5 shadow-sm hover:bg-teal-50/50"
@@ -388,8 +395,8 @@ export default function PlatformDashboardPage() {
               <Skeleton w="w-10" h="h-10" /><Skeleton w="w-1/2" h="h-3" /><Skeleton w="w-1/3" h="h-8" />
             </div>
           ) : (
-            <KpiCard icon="manage_accounts" label="Platform Admins" value={data?.platformUsersCount ?? 0}
-              sub="Super-admin users" iconBg="bg-violet-50" iconColor="text-violet-600" href="/platform/users" />
+            <KpiCard icon="manage_accounts" label="Staff in directory" value={data?.totalUsersAcrossPlatform ?? 0}
+              sub="People of all agencies (from IAM)" iconBg="bg-violet-50" iconColor="text-violet-600" />
           )}
         </div>
         <div className="col-span-2 sm:col-span-1 lg:col-span-2">

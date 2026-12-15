@@ -9,11 +9,6 @@ import DashboardLayout from "./layouts/DashboardLayout";
 import HomePage from "./pages/HomePage";
 import LoginPage from "./pages/LoginPage";
 import AuthCallbackPage from "./pages/AuthCallbackPage";
-import RegisterPage from "./pages/RegisterPage";
-import TenantRegisterPage from "./pages/TenantRegisterPage";
-import ForgotPasswordPage from "./pages/ForgotPasswordPage";
-import ResetPasswordPage from "./pages/ResetPasswordPage";
-import VerifyEmailPage from "./pages/VerifyEmailPage";
 import SettingsPage from "./pages/SettingsPage";
 import ApiDiagnosticsPage from "./pages/ApiDiagnosticsPage";
 import DashboardPage from "./pages/DashboardPage";
@@ -34,10 +29,7 @@ import ChatPage from "./pages/ChatPage";
 import TenantSettingsPage from "./pages/TenantSettingsPage";
 import TenantRolesPage from "./pages/TenantRolesPage";
 import DepartmentsPage from "./pages/DepartmentsPage";
-import ApiKeysPage from "./pages/ApiKeysPage";
 import WebhooksPage from "./pages/WebhooksPage";
-import PlatformUsersPage from "./pages/PlatformUsersPage";
-import PlatformRolesPage from "./pages/PlatformRolesPage";
 import PlatformSettingsPage from "./pages/PlatformSettingsPage";
 import PlatformAnnouncementsPage from "./pages/PlatformAnnouncementsPage";
 import PlatformSupportPage from "./pages/PlatformSupportPage";
@@ -83,11 +75,6 @@ export default function App() {
         <Route path="/" element={<HomePage />} />
         <Route path="/login" element={<LoginPage />} />
         <Route path="/auth/callback" element={<AuthCallbackPage />} />
-        <Route path="/register" element={<RegisterPage />} />
-        <Route path="/register-organization" element={<TenantRegisterPage />} />
-        <Route path="/forgot-password" element={<ForgotPasswordPage />} />
-        <Route path="/reset-password" element={<ResetPasswordPage />} />
-        <Route path="/verify-email" element={<VerifyEmailPage />} />
 
         {/* Developer Portal (Public API Docs) */}
         <Route path="/developers" element={<DeveloperLayout />}>
@@ -115,8 +102,6 @@ export default function App() {
               element={<RequireRole permission="platform:manage_tenants" />}
             >
               <Route path="/api-health" element={<ApiDiagnosticsPage />} />
-              <Route path="/platform/users" element={<PlatformUsersPage />} />
-              <Route path="/platform/roles" element={<PlatformRolesPage />} />
               <Route path="/platform/settings" element={<PlatformSettingsPage />} />
               <Route path="/platform/announcements" element={<PlatformAnnouncementsPage />} />
               <Route path="/platform/support" element={<PlatformSupportPage />} />
@@ -144,12 +129,6 @@ export default function App() {
                 path="/settings/departments"
                 element={<DepartmentsPage />}
               />
-              {/* Legacy redirect — keep old bookmarks working */}
-              <Route
-                path="/settings/api-keys"
-                element={<Navigate to="/integrations/api-keys" replace />}
-              />
-              <Route path="/integrations/api-keys" element={<ApiKeysPage />} />
               <Route path="/integrations/webhooks" element={<WebhooksPage />} />
               <Route path="/users" element={<UsersPage />} />
             </Route>

@@ -1,79 +1,43 @@
-import { FormEvent, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import LanguageSwitcher from "@/components/LanguageSwitcher";
 import { StubNavItem } from "@/components/StubNavItem";
 import { useSession } from "@/context/SessionContext";
-import { ApiError, apiPost, persistAuthTokensFromResponse } from "@/lib/api";
 import { initiateOidcLogin } from "@/lib/oidc";
 
 const BRAND_PATTERN =
   "https://lh3.googleusercontent.com/aida-public/AB6AXuAeQWu8uDOUDIBHFNGG48Xom1xvOzeaOko60cXFxqIuh3JS2xFCfWvxOycITRH7rZNYZXQq__PiVZJzmC7x7LwQyGArEA_7lgNdjhuWlTCUnybY4OE1vONGiFUkIql0pZgPjlMUrgIer44X2gJXP2iVVxU-p9tiWWlehWiAiEqbIDEc2b_oL5UJDAlscBl4E1Qstm-IgydRdmZTSPQHTxUy6Nn4KII14nDqsVI5_PcybX2255Is17ZCOAokJneVoYHp8L3KD8k-zFE";
 
+/**
+ * Sign-in page. IACMS has no passwords of its own: the button sends the browser to IAM, which signs the person in
+ * (and asks which agency when they belong to several) and sends them back to /auth/callback.
+ */
 export default function LoginPage() {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const location = useLocation();
-  const { refresh, user, status } = useSession();
-  const [tenantCode, setTenantCode] = useState("");
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [showPassword, setShowPassword] = useState(false);
-  const [authError, setAuthError] = useState(false);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
+  const { user, status, accountUrl } = useSession();
+  const [error, setError] = useState<string | null>(null);
+  const [redirecting, setRedirecting] = useState(false);
 
   const fromPath =
-    (location.state as { from?: string } | null)?.from && typeof (location.state as { from?: string }).from === "string"
+    typeof (location.state as { from?: unknown } | null)?.from === "string"
       ? (location.state as { from: string }).from
       : "/dashboard";
 
   useEffect(() => {
-    if (status === "ready" && user) {
-      navigate(fromPath, { replace: true });
-    }
+    if (status === "ready" && user) navigate(fromPath, { replace: true });
   }, [user, status, fromPath, navigate]);
 
-  async function handleSubmit(e: FormEvent) {
-    e.preventDefault();
-    const trimmed = { tenantCode: tenantCode.trim(), email: email.trim(), password };
-    if (!trimmed.tenantCode || !trimmed.email || !trimmed.password) {
-      setAuthError(true);
-      setErrorMessage(null);
-      return;
-    }
-    setAuthError(false);
-    setErrorMessage(null);
-    setSubmitting(true);
+  async function signIn(prompt?: string) {
+    setError(null);
+    setRedirecting(true);
     try {
-      const code = trimmed.tenantCode;
-      const raw = await apiPost("/api/v1/session/login", {
-        email: trimmed.email,
-        password: trimmed.password,
-        tenantCode: code.length > 0 ? code : undefined,
-      });
-      persistAuthTokensFromResponse(raw);
-      await refresh();
-      navigate(fromPath, { replace: true });
-    } catch (err) {
-      const message =
-        err instanceof ApiError
-          ? err.message
-          : err instanceof Error
-            ? err.message
-            : t("auth.signInFailed");
-      const friendly =
-        message.includes("fetch") || message === "Failed to fetch"
-          ? t("auth.apiUnreachable")
-          : message.includes("POLICY_UNAVAILABLE") || message.includes("Authorization service")
-            ? t("auth.rbacUnavailable")
-            : message.includes("Authentication service is unavailable") || message.includes("SERVICE_UNAVAILABLE")
-              ? t("auth.authUnavailable")
-              : message;
-      setErrorMessage(friendly);
-      setAuthError(true);
-    } finally {
-      setSubmitting(false);
+      await initiateOidcLogin(fromPath, prompt ? { prompt } : {});
+    } catch (e) {
+      setRedirecting(false);
+      setError(e instanceof Error ? e.message : "Cannot reach the sign-in service.");
     }
   }
 
@@ -101,9 +65,7 @@ export default function LoginPage() {
                 IACMS
               </h1>
             </Link>
-            <p className="font-body-sm text-body-sm text-secondary mt-2 px-2">
-              {t("auth.brandSubtitle")}
-            </p>
+            <p className="font-body-sm text-body-sm text-secondary mt-2 px-2">{t("auth.brandSubtitle")}</p>
           </div>
           <div className="bg-surface-container-lowest border border-outline-variant rounded-xl p-6 sm:p-8 shadow-sm w-full">
             <header className="mb-5 sm:mb-6 border-b border-surface-variant pb-4">
@@ -113,129 +75,40 @@ export default function LoginPage() {
               </p>
             </header>
 
-            {/* Central OIDC Single Sign-On Button */}
             <button
               type="button"
-              onClick={() => initiateOidcLogin(fromPath)}
-              className="w-full bg-slate-900 text-white hover:bg-slate-800 active:scale-[0.98] py-3.5 px-4 rounded-lg text-sm font-semibold transition-all flex items-center justify-center gap-2 mb-5 shadow-sm border border-slate-700"
+              onClick={() => signIn()}
+              disabled={redirecting}
+              className="w-full bg-slate-900 text-white hover:bg-slate-800 active:scale-[0.98] disabled:opacity-60 py-3.5 px-4 rounded-lg text-sm font-semibold transition-all flex items-center justify-center gap-2 shadow-sm border border-slate-700"
             >
-              <span className="material-symbols-outlined text-xl text-sky-400">shield_lock</span>
-              <span>Sign in with Central IAM (SSO)</span>
+              <span className="material-symbols-outlined text-xl text-sky-400" aria-hidden>shield_lock</span>
+              <span>{redirecting ? t("common.loading") : "Sign in"}</span>
             </button>
 
-            <div className="relative flex items-center justify-center mb-5">
-              <div className="border-t border-surface-variant w-full" />
-              <span className="bg-surface-container-lowest px-3 text-xs text-on-surface-variant uppercase tracking-wider font-medium shrink-0">
-                Or continue with password
-              </span>
-              <div className="border-t border-surface-variant w-full" />
-            </div>
+            <button
+              type="button"
+              onClick={() => signIn("select_account")}
+              disabled={redirecting}
+              className="w-full mt-3 text-sm text-primary hover:underline disabled:opacity-60"
+            >
+              Use another account
+            </button>
 
-            <form className="space-y-4 sm:space-y-5" onSubmit={handleSubmit}>
-              <div className="space-y-2">
-                <label className="font-label-caps text-label-caps text-on-surface-variant uppercase text-xs tracking-wide" htmlFor="tenant_code">
-                  {t("auth.tenantCode")}
-                </label>
-                <div className="relative">
-                  <input
-                    className="w-full px-3.5 py-3 text-sm bg-white border border-outline rounded-lg focus:ring-2 focus:ring-primary-container/20 focus:border-primary-container transition-all placeholder:text-outline-variant"
-                    id="tenant_code"
-                    placeholder={t("auth.tenantCodePlaceholder")}
-                    type="text"
-                    value={tenantCode}
-                    onChange={(ev) => {
-                      setTenantCode(ev.target.value);
-                      setAuthError(false);
-                      setErrorMessage(null);
-                    }}
-                  />
-                  <div className="absolute inset-y-0 right-0 pr-3 flex items-center pointer-events-none">
-                    <span className="material-symbols-outlined text-outline-variant text-base">domain</span>
-                  </div>
-                </div>
-              </div>
-              <div className="space-y-2">
-                <label className="font-label-caps text-label-caps text-on-surface-variant uppercase text-xs tracking-wide" htmlFor="email">
-                  {t("auth.email")}
-                </label>
-                <div className="relative">
-                  <input
-                    className="w-full px-3.5 py-3 text-sm bg-white border border-outline rounded-lg focus:ring-2 focus:ring-primary-container/20 focus:border-primary-container transition-all placeholder:text-outline-variant"
-                    id="email"
-                    placeholder={t("auth.emailPlaceholder")}
-                    type="email"
-                    value={email}
-                    onChange={(ev) => {
-                      setEmail(ev.target.value);
-                      setAuthError(false);
-                      setErrorMessage(null);
-                    }}
-                  />
-                  <div className="absolute inset-y-0 right-0 pr-3 flex items-center pointer-events-none">
-                    <span className="material-symbols-outlined text-outline-variant text-base">mail</span>
-                  </div>
-                </div>
-              </div>
-              <div className="space-y-2">
-                <div className="flex justify-between items-center gap-2">
-                  <label className="font-label-caps text-label-caps text-on-surface-variant uppercase text-xs tracking-wide" htmlFor="password">
-                    {t("auth.password")}
-                  </label>
-                  <Link
-                    to="/forgot-password"
-                    className="text-sm text-primary-container font-semibold hover:underline shrink-0"
-                  >
-                    {t("auth.forgotPassword.title")}
-                  </Link>
-                </div>
-                <div className="relative">
-                  <input
-                    className={`w-full px-3.5 py-3 text-sm bg-white border rounded-lg focus:ring-2 transition-all placeholder:text-outline-variant ${authError
-                        ? "border-error focus:ring-error/20 focus:border-error"
-                        : "border-outline focus:ring-primary-container/20 focus:border-primary-container"
-                      }`}
-                    id="password"
-                    placeholder="••••••••"
-                    type={showPassword ? "text" : "password"}
-                    value={password}
-                    onChange={(ev) => {
-                      setPassword(ev.target.value);
-                      setAuthError(false);
-                      setErrorMessage(null);
-                    }}
-                  />
-                  <div className="absolute inset-y-0 right-0 pr-3 flex items-center">
-                    <button
-                      type="button"
-                      className={`material-symbols-outlined text-md cursor-pointer bg-transparent border-0 p-0 ${authError ? "text-error" : "text-outline-variant"
-                        }`}
-                      aria-label={showPassword ? t("auth.hidePassword") : t("auth.showPassword")}
-                      onClick={() => setShowPassword((v) => !v)}
-                    >
-                      {showPassword ? "visibility" : "visibility_off"}
-                    </button>
-                  </div>
-                </div>
-                {authError && (
-                  <p className="text-sm text-error flex items-start gap-2 leading-relaxed mt-1">
-                    <span className="material-symbols-outlined text-sm shrink-0">error</span>
-                    {errorMessage ?? t("auth.credentialsHint")}
-                  </p>
-                )}
-              </div>
-              <button
-                className="w-full bg-primary-container text-on-primary py-3.5 rounded-lg text-base font-semibold hover:bg-opacity-90 active:scale-[0.98] transition-all flex justify-center items-center gap-2 mt-1 disabled:opacity-60 disabled:pointer-events-none"
-                type="submit"
-                disabled={submitting}
-              >
-                {submitting ? t("auth.signingIn") : t("auth.signIn")}
-                <span className="material-symbols-outlined">arrow_forward</span>
-              </button>
-            </form>
-            <div className="mt-6 sm:mt-7 pt-5 border-t border-surface-variant text-center">
-              <p className="text-xs text-on-surface-variant leading-relaxed">
-                Official institutional system. Agency accounts and access credentials are pre-provisioned by system administrators.
+            {error && (
+              <p role="alert" className="mt-4 text-sm text-error bg-error-container/30 border border-error/30 rounded-lg px-3 py-2">
+                {error}
               </p>
+            )}
+
+            <div className="mt-6 pt-4 border-t border-surface-variant text-xs text-on-surface-variant leading-relaxed space-y-2">
+              <p>
+                You sign in with your agency account. Forgot your password, or need two-step verification? Use{" "}
+                <a href={accountUrl} className="text-primary hover:underline" target="_blank" rel="noreferrer">
+                  your account page
+                </a>
+                .
+              </p>
+              <p>Accounts are created by your agency administrator, who invites you to the agency.</p>
             </div>
           </div>
           <footer className="text-center mt-8 sm:mt-10 w-full max-w-[460px] px-2 pb-4 sm:pb-6">

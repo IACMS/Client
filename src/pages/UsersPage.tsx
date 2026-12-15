@@ -1,9 +1,10 @@
 import { useEffect, useState, useMemo } from "react";
 import { useTranslation } from "react-i18next";
-import { apiGet, apiPatch, apiDelete } from "@/lib/api";
+import { apiGet } from "@/lib/api";
+import { staffApi } from "@/lib/staffApi";
+import { useSession } from "@/context/SessionContext";
 import CreateUserModal from "@/components/CreateUserModal";
 import EditUserModal from "@/components/EditUserModal";
-import ConfirmDialog from "@/components/ConfirmDialog";
 import { usePermissions } from "@/permissions/usePermissions";
 
 type ApiUser = {
@@ -33,9 +34,11 @@ export default function UsersPage() {
   const { can } = usePermissions();
   const canInvite = can("users:create");
   const canEdit = can("users:update");
-  const canDelete = can("users:delete");
+  // Removing someone from the agency is done in IAM's console; here admins deactivate.
+  const canDelete = false;
+  const { user: sessionUser } = useSession();
+  const tenantId = sessionUser?.tenant?.id ?? sessionUser?.tenantId ?? "";
   const [editUserId, setEditUserId] = useState<string | null>(null);
-  const [deletingUser, setDeletingUser] = useState<ApiUser | null>(null);
   const [togglingId, setTogglingId] = useState<string | null>(null);
 
   const [filters, setFilters] = useState({ search: "", role: "", status: "" });
@@ -48,7 +51,38 @@ export default function UsersPage() {
   const fetchUsers = async () => {
     setLoadState("loading");
     try {
-      const data = (await apiGet(`/api/v1/auth/users`)) as UsersResponse;
+      // Staff directory (IACMS), departments (IACMS) and role assignments (IAM).
+      const [staff, deptPayload, assignments] = await Promise.all([
+        staffApi.list({ includeInactive: true }),
+        tenantId ? apiGet(`/api/v1/tenants/${tenantId}/departments`).catch(() => null) : Promise.resolve(null),
+        staffApi.assignments().catch(() => []),
+      ]);
+      const departments = new Map(
+        ((deptPayload as { departments?: { id: string; code?: string; name?: string }[] } | null)?.departments ?? []).map((d) => [d.id, d]),
+      );
+      const rolesByUser = new Map<string, string[]>();
+      for (const a of assignments) {
+        const list = rolesByUser.get(a.membership.userId) ?? [];
+        list.push(a.role.name || a.role.key);
+        rolesByUser.set(a.membership.userId, list);
+      }
+      const data: UsersResponse = {
+        users: staff.map((m) => {
+          const roleNames = rolesByUser.get(m.id) ?? [];
+          return {
+            id: m.id,
+            email: m.email,
+            firstName: m.firstName ?? "",
+            lastName: m.lastName ?? "",
+            departmentId: m.departmentId ?? null,
+            department: m.departmentId ? departments.get(m.departmentId) ?? null : null,
+            isActive: m.isActive,
+            lastLogin: null,
+            createdAt: "",
+            role: roleNames.length ? { id: roleNames.join(","), name: roleNames.join(", ") } : null,
+          };
+        }),
+      };
       setUsers(data.users || []);
       setLoadState("ok");
     } catch (e) {
@@ -64,8 +98,7 @@ export default function UsersPage() {
     if (togglingId) return;
     setTogglingId(u.id);
     try {
-      const endpoint = u.isActive ? `/api/v1/auth/users/${u.id}/deactivate` : `/api/v1/auth/users/${u.id}/reactivate`;
-      await apiPatch(endpoint, {});
+      await staffApi.setStatus(u.id, u.isActive ? "suspended" : "active");
       void fetchUsers();
     } catch (e: any) {
       alert(e.message || "Failed to update user status");
@@ -74,17 +107,6 @@ export default function UsersPage() {
     }
   };
 
-  const handleDeleteConfirmed = async () => {
-    if (!deletingUser) return;
-    try {
-      await apiDelete(`/api/v1/auth/users/${deletingUser.id}`);
-      setDeletingUser(null);
-      void fetchUsers();
-    } catch (e: any) {
-      alert(e.message || "Failed to delete user");
-      setDeletingUser(null);
-    }
-  };
 
   const availableRoles = useMemo(() => {
     const roles = new Set<string>();
@@ -401,7 +423,7 @@ export default function UsersPage() {
                     <td className="p-4">
                       <span className="text-sm font-medium text-slate-700 capitalize">
                         {u.role
-                          ? u.role.name.replace("_", " ")
+                          ? u.role.name
                           : t("users.roleNone")}
                       </span>
                     </td>
@@ -418,9 +440,7 @@ export default function UsersPage() {
                       </span>
                     </td>
                     <td className="p-4 text-sm text-slate-500">
-                      {u.lastLogin
-                        ? new Date(u.lastLogin).toLocaleDateString()
-                        : t("users.lastLoginNever")}
+                      {u.lastLogin ? new Date(u.lastLogin).toLocaleDateString() : "—"}
                     </td>
                     {(canEdit || canDelete) && (
                       <td className="p-4 text-right">
@@ -443,14 +463,6 @@ export default function UsersPage() {
                                 {togglingId === u.id ? "..." : u.isActive ? "Deactivate" : "Activate"}
                               </button>
                             </>
-                          )}
-                          {canDelete && (
-                            <button
-                              className="text-red-600 hover:text-red-700 text-sm font-semibold"
-                              onClick={() => setDeletingUser(u)}
-                            >
-                              Delete
-                            </button>
                           )}
                         </div>
                       </td>
@@ -491,15 +503,6 @@ export default function UsersPage() {
         </div>
       )}
 
-      <ConfirmDialog
-        open={!!deletingUser}
-        title={`Delete User?`}
-        message={`Are you sure you want to delete ${deletingUser?.firstName} ${deletingUser?.lastName}? This action cannot be undone.`}
-        confirmLabel="Delete"
-        variant="danger"
-        onConfirm={() => void handleDeleteConfirmed()}
-        onCancel={() => setDeletingUser(null)}
-      />
 
       <EditUserModal
         userId={editUserId}

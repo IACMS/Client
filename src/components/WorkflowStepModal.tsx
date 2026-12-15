@@ -16,7 +16,7 @@ export type WorkflowStepEditPayload = {
   isInitial: boolean;
   isFinal: boolean;
   requiresAttachment?: boolean;
-  allowedRoleIds?: string[];
+  allowedRoles?: string[];
 };
 
 type Props = {
@@ -130,7 +130,7 @@ export default function WorkflowStepModal({
   useEffect(() => {
     if (!open || roles.length === 0 || !editStep) return;
     const taId = roles.find((r) => r.name === "tenant_admin")?.id;
-    const raw = [...(editStep.allowedRoleIds ?? [])];
+    const raw = [...(editStep.allowedRoles ?? [])];
     setSelectedRoleIds(taId ? raw.filter((id) => id !== taId) : raw);
   }, [open, editStep, roles]);
 
@@ -176,7 +176,7 @@ export default function WorkflowStepModal({
     try {
       const d = description.trim();
       const taId = roles.find((r) => r.name === "tenant_admin")?.id;
-      const allowedRoleIds =
+      const allowedRoles =
         taId != null ? [...new Set<string>([taId, ...selectedRoleIds])] : selectedRoleIds;
       const body: Record<string, unknown> = {
         name: n,
@@ -184,7 +184,7 @@ export default function WorkflowStepModal({
         isInitial,
         isFinal,
         requiresAttachment,
-        allowedRoleIds,
+        allowedRoles,
       };
       if (d) body.description = d;
 

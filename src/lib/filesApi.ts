@@ -2,6 +2,7 @@
  * File Management Service (FMS) client — uploads, chunked uploads, polling, download.
  */
 
+import { ensureAccessToken, refreshTokens } from "@/lib/oidc";
 import {
   ApiError,
   apiDelete,
@@ -10,7 +11,6 @@ import {
   apiPost,
   getApiBase,
   getStoredAccessToken,
-  persistAuthTokensFromResponse,
 } from "@/lib/api";
 import { authBus } from "@/lib/authEvents";
 
@@ -90,35 +90,20 @@ async function fetchBlob(path: string, signal?: AbortSignal): Promise<Blob> {
   const base = getApiBase();
   const url = `${base}${path.startsWith("/") ? path : `/${path}`}`;
 
-  const buildHeaders = (): Headers => {
+  const buildHeaders = (token: string | null): Headers => {
     const h = new Headers();
-    const token = getStoredAccessToken();
     if (token) h.set("Authorization", `Bearer ${token}`);
     return h;
   };
 
-  let res = await fetch(url, { credentials: "include", headers: buildHeaders(), signal });
+  let res = await fetch(url, { headers: buildHeaders(await ensureAccessToken()), signal });
 
   if (res.status === 401) {
-    const rt = (() => {
-      try {
-        return localStorage.getItem("iacms.refreshToken");
-      } catch {
-        return null;
-      }
-    })();
-    if (!rt) {
+    if (!(await refreshTokens())) {
       authBus.emit("expired");
       throw new ApiError(401, "Session expired", null);
     }
-    try {
-      const data = await apiPost("/api/v1/auth/refresh", { refreshToken: rt });
-      persistAuthTokensFromResponse(data);
-    } catch {
-      authBus.emit("expired");
-      throw new ApiError(401, "Session expired", null);
-    }
-    res = await fetch(url, { credentials: "include", headers: buildHeaders(), signal });
+    res = await fetch(url, { headers: buildHeaders(getStoredAccessToken()), signal });
   }
 
   if (!res.ok) {

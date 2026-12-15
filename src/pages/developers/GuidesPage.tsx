@@ -20,8 +20,8 @@ export default function GuidesPage() {
           </h1>
 
           <p className="text-teal-100/80 font-normal leading-relaxed text-base sm:text-lg max-w-3xl">
-            Learn how to authenticate agency services, mint scoped partner API keys, execute GraphQL queries across
-            workflow stages, and listen to real-time case events.
+            Learn how to authenticate agency services with IAM, execute GraphQL queries across workflow stages, and listen
+            to real-time case events.
           </p>
         </div>
       </section>
@@ -36,8 +36,9 @@ export default function GuidesPage() {
           <h2 className="font-serif text-3xl font-bold text-[#0f3d44] mb-2">Getting Started</h2>
           <div className="w-12 h-0.5 bg-[#E05326] mb-4"></div>
           <p className="text-slate-600 font-normal leading-relaxed text-sm sm:text-base mb-8">
-            The IACMS API employs a two-tier authentication architecture: authenticate via REST with tenant credentials to
-            obtain a session token, then generate long-lived, scoped API keys for programmatic GraphQL Partner Gateway access.
+            IACMS trusts one identity provider: IAM. A partner system is an IAM machine client (or IAM API key) of its
+            agency. It exchanges its credentials for a short-lived access token for the IACMS API and calls IACMS with it.
+            There are no IACMS passwords or IACMS API keys.
           </p>
 
           <div className="rounded-2xl border border-slate-200/90 bg-white p-6 sm:p-8 shadow-sm mb-12">
@@ -48,13 +49,13 @@ export default function GuidesPage() {
             <div className="grid sm:grid-cols-3 gap-4">
               <div className="bg-slate-50 rounded-xl p-4 border border-slate-200/80">
                 <div className="text-[10px] font-mono font-bold text-[#E05326] mb-1">STEP 01</div>
-                <div className="text-sm font-semibold text-slate-900">Authenticate</div>
-                <div className="text-xs font-mono text-slate-500 mt-1">POST /api/v1/auth/login</div>
+                <div className="text-sm font-semibold text-slate-900">Machine client in IAM</div>
+                <div className="text-xs font-mono text-slate-500 mt-1">IAM console → Applications</div>
               </div>
               <div className="bg-slate-50 rounded-xl p-4 border border-slate-200/80">
                 <div className="text-[10px] font-mono font-bold text-[#145660] mb-1">STEP 02</div>
-                <div className="text-sm font-semibold text-slate-900">Create API Key</div>
-                <div className="text-xs font-mono text-slate-500 mt-1">POST /api/v1/api-keys</div>
+                <div className="text-sm font-semibold text-slate-900">Get an access token</div>
+                <div className="text-xs font-mono text-slate-500 mt-1">POST {"{IAM}"}/oauth/token</div>
               </div>
               <div className="bg-slate-50 rounded-xl p-4 border border-slate-200/80">
                 <div className="text-[10px] font-mono font-bold text-emerald-600 mb-1">STEP 03</div>
@@ -73,81 +74,56 @@ export default function GuidesPage() {
           <h2 className="font-serif text-3xl font-bold text-[#0f3d44] mb-2">Authentication Flow</h2>
           <div className="w-12 h-0.5 bg-[#E05326] mb-4"></div>
           <p className="text-slate-600 font-normal leading-relaxed text-sm sm:text-base mb-8">
-            Access starts by authenticating with email, password, and tenant code to receive a signed JWT access token.
+            The OAuth 2.0 client credentials grant at IAM: no user, no password, a token that names your agency and what
+            your system may do.
           </p>
 
-          <GuideStep
-            step={1}
-            title="Log in to obtain a JWT access token"
-            code={`curl -X POST http://localhost:3000/api/v1/auth/login \\
-  -H "Content-Type: application/json" \\
-  -d '{
-    "email": "admin@dcs-01.gov.example",
-    "password": "password123",
-    "tenantCode": "DCS-01"
-  }'`}
-            language="bash"
-          >
+          <GuideStep step={1} title="Get a machine client from your agency's IAM administrator">
             <p>
-              Send an HTTP POST request with your agency credentials. You will receive an <code>accessToken</code> (valid for
-              1 hour) and a long-lived <code>refreshToken</code>.
-            </p>
-          </GuideStep>
-
-          <GuideStep step={2} title="Store credentials securely in secrets management">
-            <p>
-              Inject the <strong>access token</strong> into the <code>Authorization: Bearer &lt;token&gt;</code> header for all subsequent
-              REST management requests. Never expose JWT tokens in client-side bundles or public repositories.
+              In IAM's console, an administrator of your agency creates a confidential client with machine-to-machine
+              access to the IACMS API and gives it the scopes and roles your system needs (for example{" "}
+              <code>cases:read</code>, <code>cases:create</code>). You receive a client id and a secret; keep the secret in a
+              secrets manager.
             </p>
           </GuideStep>
 
           <GuideStep
-            step={3}
-            title="Exchange refresh token on expiry"
-            code={`curl -X POST http://localhost:3000/api/v1/auth/refresh \\
-  -H "Content-Type: application/json" \\
-  -d '{ "refreshToken": "d2VibWFrZXIucmVmcmVzaC50b2tlbi..." }'`}
+            step={2}
+            title="Exchange the credentials for an access token"
+            code={`curl -X POST https://id.example.gov/oauth/token \\
+  -u "$CLIENT_ID:$CLIENT_SECRET" \\
+  -d grant_type=client_credentials \\
+  -d resource=https://api.iacms.example.gov \\
+  -d scope="cases:read cases:create"`}
             language="bash"
           >
             <p>
-              When your access token expires (HTTP 401 with <code>AUTH_TOKEN_EXPIRED</code>), exchange your refresh token for a
-              new access token without prompting for user credentials.
+              <code>resource</code> is the IACMS API identifier. The token is valid for minutes; reuse it until shortly
+              before <code>expires_in</code> runs out, then ask for a new one. There is no refresh token for machines.
+            </p>
+          </GuideStep>
+
+          <GuideStep step={3} title="Send it as a Bearer token">
+            <p>
+              Put the token in <code>Authorization: Bearer &lt;token&gt;</code> on every IACMS request. A 401 means the
+              token expired or is not for the IACMS API; a 403 means your client lacks the scope or permission.
             </p>
           </GuideStep>
         </section>
 
-        {/* Guide 3: Creating API Keys */}
+        {/* Guide 3: Partner access */}
         <section className="mb-20">
           <span className="text-xs font-mono font-bold tracking-[0.2em] text-[#145660] uppercase block mb-1">
             PARTNER ACCESS
           </span>
-          <h2 className="font-serif text-3xl font-bold text-[#0f3d44] mb-2">Creating &amp; Managing API Keys</h2>
+          <h2 className="font-serif text-3xl font-bold text-[#0f3d44] mb-2">Scopes for the Partner API</h2>
           <div className="w-12 h-0.5 bg-[#E05326] mb-4"></div>
           <p className="text-slate-600 font-normal leading-relaxed text-sm sm:text-base mb-8">
-            API keys grant headless, programmatic access to the GraphQL Partner API. Each key is tightly bound to a tenant
-            and permission scopes.
+            Each GraphQL field checks a scope of your token. Ask your agency's IAM administrator only for the scopes your
+            service needs; they can be changed or revoked in IAM at any time.
           </p>
 
-          <GuideStep
-            step={1}
-            title="Create an API key with explicit permission scopes"
-            code={`curl -X POST http://localhost:3000/api/v1/api-keys \\
-  -H "Authorization: Bearer <your_access_token>" \\
-  -H "Content-Type: application/json" \\
-  -d '{
-    "name": "Police Records Interop Gateway",
-    "scopes": [
-      "cases:read",
-      "cases:create",
-      "workflows:read",
-      "referrals:read"
-    ]
-  }'`}
-            language="bash"
-          >
-            <p>
-              Specify the exact scopes your service needs. Available scopes include:
-            </p>
+          <GuideStep step={1} title="Scopes used by the Partner API">
             <div className="mt-3 flex flex-wrap gap-1.5">
               {[
                 "cases:read",
@@ -169,28 +145,18 @@ export default function GuidesPage() {
             </div>
           </GuideStep>
 
-          <GuideStep step={2} title="Record the secret key immediately">
-              <p className="text-xs sm:text-sm text-amber-900 font-medium flex items-start gap-1.5">
-                <span className="material-symbols-outlined text-amber-700 text-base shrink-0 mt-0.5">warning</span>
-                <span>
-                  The raw API key secret (e.g. <code>iacms_live_xK7mN...</code>) is returned only once in the HTTP response. Store
-                  it in an environment variable or secrets manager. It cannot be recovered later.
-                </span>
-              </p>
-          </GuideStep>
-
           <GuideStep
-            step={3}
-            title="Authenticate GraphQL operations with X-API-Key"
+            step={2}
+            title="Call GraphQL with the access token"
             code={`curl -X POST http://localhost:3000/api/v1/graphql \\
-  -H "X-API-Key: iacms_live_xK7mN9pQ2rS4tU6vW8xY0zA..." \\
+  -H "Authorization: Bearer $TOKEN" \\
   -H "Content-Type: application/json" \\
   -d '{ "query": "{ metrics { totalCases openCases } }" }'`}
             language="bash"
           >
             <p>
-              Include the token in the <code>X-API-Key</code> request header. The gateway validates both the cryptographic hash
-              and the required scope directive (<code>@requireScope</code>) before query execution.
+              The gateway verifies the token with IAM's keys, then the <code>@requireScope</code> directive on each field.
+              Changes your system makes are recorded with your client as the actor.
             </p>
           </GuideStep>
         </section>
@@ -237,7 +203,7 @@ export default function GuidesPage() {
             code={`const response = await fetch("http://localhost:3000/api/v1/graphql", {
   method: "POST",
   headers: {
-    "X-API-Key": process.env.IACMS_API_KEY,
+    Authorization: \`Bearer \${await getIacmsToken()}\`, // client credentials at IAM, cached until near expiry
     "Content-Type": "application/json"
   },
   body: JSON.stringify({
@@ -294,7 +260,7 @@ console.log("Synchronized cases:", data.cases.data);`}
             <ul className="space-y-2 text-xs sm:text-sm text-slate-700 leading-relaxed">
               <li className="flex items-start gap-2">
                 <span className="material-symbols-outlined text-[#145660] text-sm mt-0.5">check_circle</span>
-                <span><strong>Principle of Least Privilege:</strong> Issue separate API keys with minimal scopes for each consuming system.</span>
+                <span><strong>Principle of Least Privilege:</strong> Use a separate IAM machine client with minimal scopes for each consuming system.</span>
               </li>
               <li className="flex items-start gap-2">
                 <span className="material-symbols-outlined text-[#145660] text-sm mt-0.5">check_circle</span>

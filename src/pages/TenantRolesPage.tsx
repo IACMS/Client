@@ -1,521 +1,302 @@
-import { useEffect, useState } from "react";
-import { useTranslation } from "react-i18next";
-import { apiGet, apiPost, apiPut, apiPatch, ApiError } from "@/lib/api";
-import { useSession } from "@/context/SessionContext";
+import { FormEvent, useEffect, useMemo, useState } from "react";
+import { ApiError } from "@/lib/api";
+import { usePermissions } from "@/permissions/usePermissions";
+import { staffApi, displayName, type AgencyRole, type Catalog, type RoleAssignment, type StaffMember } from "@/lib/staffApi";
 
-type RolePermission = {
-  permission: {
-    id: string;
-    resource: string;
-    action: string;
-    description: string | null;
-  };
-};
+const ROLE_KEY = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 
-type Role = {
-  id: string;
-  name: string;
-  description: string | null;
-  isSystemRole: boolean;
-  tenantId: string | null;
-  rolePermissions?: RolePermission[];
-};
+type Draft = { id?: string; key: string; name: string; description: string; permissions: Set<string> };
+const emptyDraft = (): Draft => ({ key: "", name: "", description: "", permissions: new Set() });
 
-type PermissionItem = {
-  id: string;
-  resource: string;
-  action: string;
-  description: string | null;
-};
-
-type TenantUser = {
-  id: string;
-  firstName: string;
-  lastName: string;
-  email: string;
-  role: { id: string; name: string } | null;
-};
-
+/**
+ * Agency roles for IACMS. Roles and their permissions live in IAM; this screen calls IAM through the gateway with the
+ * signed-in admin's rights (IAM refuses what they may not do). Permissions come from the IACMS catalogue that IACMS
+ * publishes to IAM; role keys are what workflows refer to and never change.
+ */
 export default function TenantRolesPage() {
-  const { t } = useTranslation();
-  const { user } = useSession();
-  const tenantId = user?.tenantId;
-
-  const [roles, setRoles] = useState<Role[]>([]);
-  const [permissions, setPermissions] = useState<PermissionItem[]>([]);
-  const [users, setUsers] = useState<TenantUser[]>([]);
+  const { can } = usePermissions();
+  const [roles, setRoles] = useState<AgencyRole[]>([]);
+  const [catalog, setCatalog] = useState<Catalog | null>(null);
+  const [staff, setStaff] = useState<StaffMember[]>([]);
+  const [assignments, setAssignments] = useState<RoleAssignment[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-
-  // Modals
-  const [createOpen, setCreateOpen] = useState(false);
-  const [roleName, setRoleName] = useState("");
-  const [roleDesc, setRoleDesc] = useState("");
-  const [selectedPermIds, setSelectedPermIds] = useState<string[]>([]);
+  const [draft, setDraft] = useState<Draft | null>(null);
   const [saving, setSaving] = useState(false);
+  const [assignFor, setAssignFor] = useState<AgencyRole | null>(null);
+  const [assignUserId, setAssignUserId] = useState("");
 
-  const [editRole, setEditRole] = useState<Role | null>(null);
-  const [assignUserModal, setAssignUserModal] = useState<TenantUser | null>(null);
-  const [assignedRoleId, setAssignedRoleId] = useState<string>("");
-
-  const fetchData = async () => {
+  async function load() {
     setLoading(true);
     setError(null);
     try {
-      const [rolesRes, permsRes, usersRes] = await Promise.all([
-        apiGet(`/api/v1/auth/roles?tenantId=${encodeURIComponent(tenantId ?? "")}`) as Promise<{ roles: Role[] }>,
-        apiGet(`/api/v1/auth/permissions`) as Promise<{ permissions: PermissionItem[] }>,
-        apiGet(`/api/v1/auth/users`) as Promise<{ users: TenantUser[] }>,
+      const [r, c, s, a] = await Promise.all([
+        staffApi.roles(),
+        staffApi.catalog().catch(() => null),
+        staffApi.list().catch(() => []),
+        staffApi.assignments().catch(() => []),
       ]);
-      setRoles(rolesRes.roles || []);
-      setPermissions(permsRes.permissions || []);
-      setUsers(usersRes.users || []);
+      setRoles(r);
+      setCatalog(c);
+      setStaff(s);
+      setAssignments(a);
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : "Failed to load roles and permissions.");
+      setError(e instanceof ApiError ? e.message : "Roles could not be loaded.");
     } finally {
       setLoading(false);
     }
-  };
+  }
 
   useEffect(() => {
-    if (tenantId) void fetchData();
-  }, [tenantId]);
+    void load();
+  }, []);
 
-  const handleCreateRole = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!roleName.trim()) return;
+  const peopleByRole = useMemo(() => {
+    const names = new Map(staff.map((s) => [s.id, displayName(s)]));
+    const m = new Map<string, { assignmentId: string; userId: string; name: string }[]>();
+    for (const a of assignments) {
+      const list = m.get(a.role.id) ?? [];
+      list.push({ assignmentId: a.id, userId: a.membership.userId, name: names.get(a.membership.userId) ?? a.membership.userId });
+      m.set(a.role.id, list);
+    }
+    return m;
+  }, [assignments, staff]);
+
+  const permissionGroups = useMemo(() => {
+    const groups = new Map<string, { key: string; description?: string | null }[]>();
+    for (const p of catalog?.permissions ?? []) {
+      if (p.deprecated) continue;
+      const resource = p.key.split(":")[0];
+      groups.set(resource, [...(groups.get(resource) ?? []), p]);
+    }
+    return [...groups.entries()].sort(([a], [b]) => a.localeCompare(b));
+  }, [catalog]);
+
+  async function run(action: () => Promise<unknown>) {
     setSaving(true);
+    setError(null);
     try {
-      await apiPost("/api/v1/auth/roles", {
-        name: roleName.trim(),
-        description: roleDesc.trim() || null,
-        tenantId,
-        permissionIds: selectedPermIds,
-      });
-      setCreateOpen(false);
-      setRoleName("");
-      setRoleDesc("");
-      setSelectedPermIds([]);
-      await fetchData();
+      await action();
+      await load();
+      return true;
     } catch (e) {
-      alert(e instanceof ApiError ? e.message : "Failed to create role");
+      setError(e instanceof ApiError ? e.message : "The change could not be saved.");
+      return false;
     } finally {
       setSaving(false);
     }
-  };
+  }
 
-  const handleUpdateRolePerms = async (e: React.FormEvent) => {
+  async function saveDraft(e: FormEvent) {
     e.preventDefault();
-    if (!editRole) return;
-    setSaving(true);
-    try {
-      await apiPut(`/api/v1/auth/roles/${editRole.id}`, {
-        name: editRole.name,
-        description: editRole.description,
-        permissionIds: selectedPermIds,
-      });
-      setEditRole(null);
-      await fetchData();
-    } catch (e) {
-      alert(e instanceof ApiError ? e.message : "Failed to update role permissions");
-    } finally {
-      setSaving(false);
+    if (!draft) return;
+    if (!draft.id && !ROLE_KEY.test(draft.key)) {
+      setError("Key: lower-case letters, digits and . _ - (it cannot be changed later).");
+      return;
     }
-  };
-
-  const handleAssignRole = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!assignUserModal || !assignedRoleId) return;
-    setSaving(true);
-    try {
-      await apiPatch(`/api/v1/auth/users/${assignUserModal.id}/role`, {
-        roleId: assignedRoleId,
-      });
-      setAssignUserModal(null);
-      await fetchData();
-    } catch (e) {
-      alert(e instanceof ApiError ? e.message : "Failed to assign role to user");
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const openEditModal = (r: Role) => {
-    setEditRole(r);
-    const existingPermIds = r.rolePermissions?.map((rp) => rp.permission.id) || [];
-    setSelectedPermIds(existingPermIds);
-  };
-
-  const togglePermission = (id: string) => {
-    setSelectedPermIds((prev) =>
-      prev.includes(id) ? prev.filter((p) => p !== id) : [...prev, id]
+    const permissions = [...draft.permissions].sort();
+    const ok = await run(() =>
+      draft.id
+        ? staffApi.updateRole(draft.id, { name: draft.name, description: draft.description || null, permissions })
+        : staffApi.createRole({ key: draft.key, name: draft.name, description: draft.description || null, permissions }),
     );
-  };
+    if (ok) setDraft(null);
+  }
 
-  // Group permissions by resource (excluding platform permissions which are reserved for system admins)
-  const groupedPerms = permissions
-    .filter((p) => p.resource !== "platform")
-    .reduce<Record<string, PermissionItem[]>>((acc, p) => {
-      acc[p.resource] = acc[p.resource] || [];
-      acc[p.resource].push(p);
-      return acc;
-    }, {});
+  function fromTemplate(key: string) {
+    const tpl = catalog?.templates?.find((t) => t.key === key);
+    if (!tpl) return;
+    setDraft({ key: tpl.key, name: tpl.name, description: tpl.description ?? "", permissions: new Set(tpl.permissions ?? []) });
+  }
+
+  const usedKeys = new Set(roles.map((r) => r.key));
+  const freeTemplates = (catalog?.templates ?? []).filter((t) => !usedKeys.has(t.key) && t.key !== "platform_operator");
 
   return (
-    <div className="p-gutter max-w-7xl mx-auto w-full pb-12 space-y-8">
-      <div className="flex justify-between items-end flex-wrap gap-4 border-b border-slate-200 pb-5">
+    <div className="p-gutter space-y-6 pb-12">
+      <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2 text-slate-500 text-xs font-semibold uppercase tracking-wider mb-1">
-            <span>{t("portal.breadcrumb.portal")}</span>
-            <span className="material-symbols-outlined text-xs">chevron_right</span>
-            <span className="text-teal-600 font-bold">Tenant Settings</span>
-          </div>
-          <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">
-            Roles & Permissions Management
-          </h1>
-          <p className="text-sm text-slate-500 mt-1">
-            Manage custom organizational roles and configure fine-grained permissions for users within your tenant.
+          <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">Roles &amp; permissions</h1>
+          <p className="text-sm text-slate-600 mt-1 max-w-2xl">
+            Roles decide what staff may do in IACMS. They are kept in the agency's IAM organization; workflows refer to
+            a role by its key.
           </p>
         </div>
-        <button
-          onClick={() => {
-            setSelectedPermIds([]);
-            setRoleName("");
-            setRoleDesc("");
-            setCreateOpen(true);
-          }}
-          className="px-4 py-2.5 bg-teal-700 hover:bg-teal-800 text-white rounded-xl font-bold text-xs flex items-center gap-2 shadow-sm transition-all"
-        >
-          <span className="material-symbols-outlined text-base">add_moderator</span>
-          Create Tenant Role
-        </button>
+        {can("roles:create") && (
+          <button
+            type="button"
+            onClick={() => setDraft(emptyDraft())}
+            className="px-4 py-2 rounded-lg bg-primary text-white text-sm font-semibold hover:bg-teal-700"
+          >
+            New role
+          </button>
+        )}
       </div>
 
-      {error && (
-        <div className="p-4 bg-red-50 border border-red-200 rounded-xl text-red-800 text-sm">
-          {error}
-        </div>
-      )}
+      {error && <p role="alert" className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{error}</p>}
 
       {loading ? (
-        <div className="p-12 text-center text-slate-400 flex flex-col items-center gap-2">
-          <span className="material-symbols-outlined animate-spin text-3xl">progress_activity</span>
-          <span className="text-sm">Loading tenant roles...</span>
+        <p className="text-sm text-slate-500">Loading…</p>
+      ) : roles.length === 0 ? (
+        <div className="bg-white border border-slate-200 rounded-xl p-6 text-sm text-slate-600">
+          No roles yet.{freeTemplates.length ? " Start from a template:" : ""}
+          <div className="flex flex-wrap gap-2 mt-3">
+            {can("roles:create") && freeTemplates.map((t) => (
+              <button key={t.key} type="button" onClick={() => fromTemplate(t.key)} className="px-3 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-50">
+                {t.name}
+              </button>
+            ))}
+          </div>
         </div>
       ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-          {/* ── Left 2 Cols: Roles & Permission Matrix ── */}
-          <div className="lg:col-span-2 space-y-6">
-            <h2 className="text-base font-bold text-slate-800 flex items-center gap-2">
-              <span className="material-symbols-outlined text-teal-600">shield_person</span>
-              Tenant Roles & Active Permissions
-            </h2>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {roles.map((r) => {
-                const permCount = r.rolePermissions?.length || 0;
-                const isTenantCustom = Boolean(r.tenantId);
-
-                return (
-                  <div
-                    key={r.id}
-                    className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm hover:shadow-md transition-shadow flex flex-col justify-between"
-                  >
-                    <div>
-                      <div className="flex justify-between items-start mb-2">
-                        <div>
-                          <h3 className="font-bold text-slate-900 text-base flex items-center gap-2">
-                            {r.name.replace("_", " ")}
-                            {isTenantCustom ? (
-                              <span className="px-2 py-0.5 bg-teal-50 text-teal-700 rounded-full text-[10px] font-bold uppercase tracking-wider">
-                                Custom
-                              </span>
-                            ) : (
-                              <span className="px-2 py-0.5 bg-slate-100 text-slate-600 rounded-full text-[10px] font-semibold uppercase tracking-wider">
-                                System Default
-                              </span>
-                            )}
-                          </h3>
-                          <p className="text-xs text-slate-500 mt-1 line-clamp-2">
-                            {r.description || "Organizational role assignment."}
-                          </p>
-                        </div>
-                      </div>
-
-                      <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
-                        <span className="font-semibold text-slate-700">
-                          {permCount} {permCount === 1 ? "Permission" : "Permissions"} Granted
-                        </span>
-                        <span className="text-[11px] text-slate-400">
-                          {users.filter((u) => u.role?.id === r.id).length} Users Assigned
-                        </span>
-                      </div>
-                    </div>
-
-                    <div className="mt-4 flex gap-2 pt-3 border-t border-slate-100">
-                      <button
-                        onClick={() => openEditModal(r)}
-                        className="flex-1 py-1.5 px-3 bg-slate-50 hover:bg-teal-50 text-slate-700 hover:text-teal-700 rounded-lg text-xs font-semibold transition-colors flex items-center justify-center gap-1.5"
-                      >
-                        <span className="material-symbols-outlined text-sm">tune</span>
-                        Configure Permissions
+        <div className="grid gap-4 md:grid-cols-2">
+          {roles.map((r) => {
+            const people = peopleByRole.get(r.id) ?? [];
+            return (
+              <section key={r.id} className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-3">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <h2 className="font-bold text-slate-900">{r.name}</h2>
+                    <p className="text-xs font-mono text-slate-400">{r.key}</p>
+                    {r.description && <p className="text-sm text-slate-600 mt-1">{r.description}</p>}
+                  </div>
+                  <div className="flex gap-2 text-sm">
+                    {can("roles:update") && (
+                      <button type="button" className="text-primary font-semibold hover:underline" onClick={() => setDraft({ id: r.id, key: r.key, name: r.name, description: r.description ?? "", permissions: new Set(r.permissions) })}>
+                        Edit
                       </button>
-                    </div>
+                    )}
+                    {can("roles:delete") && (
+                      <button
+                        type="button"
+                        className="text-red-700 font-semibold hover:underline"
+                        disabled={saving}
+                        onClick={() => {
+                          if (window.confirm(`Delete the role "${r.name}"? ${people.length} staff member(s) lose it, and workflow steps using "${r.key}" no longer match anyone.`)) void run(() => staffApi.deleteRole(r.id));
+                        }}
+                      >
+                        Delete
+                      </button>
+                    )}
                   </div>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* ── Right Col: Users & Assigned Roles ── */}
-          <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4">
-            <h2 className="text-base font-bold text-slate-800 flex items-center gap-2">
-              <span className="material-symbols-outlined text-teal-600">group</span>
-              Tenant Staff & Assigned Roles
-            </h2>
-
-            <div className="divide-y divide-slate-100 max-h-[500px] overflow-y-auto">
-              {users.map((u) => (
-                <div key={u.id} className="py-3 flex items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <p className="font-semibold text-xs text-slate-800 truncate">
-                      {u.firstName} {u.lastName}
-                    </p>
-                    <p className="text-[11px] text-slate-400 truncate">{u.email}</p>
-                    <span className="inline-block mt-1 text-[10px] font-bold px-2 py-0.5 rounded bg-slate-100 text-slate-700 capitalize">
-                      {u.role ? u.role.name.replace("_", " ") : "No Role Assigned"}
-                    </span>
-                  </div>
-
-                  <button
-                    onClick={() => {
-                      setAssignUserModal(u);
-                      setAssignedRoleId(u.role?.id || "");
-                    }}
-                    className="p-1.5 text-slate-500 hover:text-teal-700 hover:bg-teal-50 rounded-lg transition-colors shrink-0"
-                    title="Change Role"
-                  >
-                    <span className="material-symbols-outlined text-base">edit_square</span>
-                  </button>
                 </div>
-              ))}
-            </div>
-          </div>
+                <p className="text-xs text-slate-500">{r.permissions.length} permission(s): {r.permissions.join(", ") || "none"}</p>
+                <div>
+                  <h3 className="text-xs font-label-caps text-slate-500 uppercase mb-1">Staff ({people.length})</h3>
+                  <ul className="flex flex-wrap gap-1.5">
+                    {people.map((p) => (
+                      <li key={p.assignmentId} className="inline-flex items-center gap-1 text-xs bg-slate-100 rounded-full px-2 py-0.5">
+                        {p.name}
+                        {can("roles:assign") && (
+                          <button type="button" aria-label={`Remove ${p.name}`} className="text-slate-500 hover:text-red-700" onClick={() => void run(() => staffApi.unassign(p.assignmentId))}>
+                            ×
+                          </button>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                  {can("roles:assign") && (
+                    <button type="button" className="mt-2 text-xs text-primary font-semibold hover:underline" onClick={() => { setAssignFor(r); setAssignUserId(""); }}>
+                      Assign to staff…
+                    </button>
+                  )}
+                </div>
+              </section>
+            );
+          })}
         </div>
       )}
 
-      {/* ── Create Role Modal ── */}
-      {createOpen && (
-        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-xl w-full p-6 space-y-4 shadow-xl border border-slate-200 max-h-[90vh] overflow-y-auto">
-            <div className="flex justify-between items-center pb-3 border-b border-slate-100">
-              <h3 className="font-bold text-lg text-slate-800 flex items-center gap-2">
-                <span className="material-symbols-outlined text-teal-600">add_moderator</span>
-                Create Custom Tenant Role
-              </h3>
-              <button onClick={() => setCreateOpen(false)} className="text-slate-400 hover:text-slate-600">
-                <span className="material-symbols-outlined">close</span>
-              </button>
+      {draft && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4">
+          <form onSubmit={(e) => void saveDraft(e)} className="bg-white rounded-2xl shadow-xl w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden">
+            <div className="p-6 border-b border-slate-100 flex justify-between items-center">
+              <h2 className="font-bold text-lg text-slate-800">{draft.id ? "Edit role" : "New role"}</h2>
+              <button type="button" onClick={() => setDraft(null)} aria-label="Close"><span className="material-symbols-outlined">close</span></button>
             </div>
-
-            <form onSubmit={handleCreateRole} className="space-y-4">
-              <div>
-                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
-                  Role Name *
+            <div className="p-6 overflow-y-auto space-y-4">
+              {!draft.id && freeTemplates.length > 0 && (
+                <div className="text-sm">
+                  <span className="text-slate-600">From a template: </span>
+                  {freeTemplates.map((t) => (
+                    <button key={t.key} type="button" onClick={() => fromTemplate(t.key)} className="mr-2 text-primary hover:underline">{t.name}</button>
+                  ))}
+                </div>
+              )}
+              <div className="grid sm:grid-cols-2 gap-4">
+                <label className="text-sm font-semibold text-slate-700">
+                  Name
+                  <input required value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} className="mt-1 w-full px-3 py-2 border border-slate-300 rounded-lg font-normal" />
                 </label>
-                <input
-                  type="text"
-                  required
-                  value={roleName}
-                  onChange={(e) => setRoleName(e.target.value)}
-                  placeholder="e.g. Legal Specialist"
-                  className="w-full border border-slate-200 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500"
-                />
+                <label className="text-sm font-semibold text-slate-700">
+                  Key {draft.id ? "(fixed)" : ""}
+                  <input required disabled={Boolean(draft.id)} value={draft.key} onChange={(e) => setDraft({ ...draft, key: e.target.value.toLowerCase() })} className="mt-1 w-full px-3 py-2 border border-slate-300 rounded-lg font-mono font-normal disabled:bg-slate-50" placeholder="case_officer" />
+                </label>
               </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
-                  Description
-                </label>
-                <input
-                  type="text"
-                  value={roleDesc}
-                  onChange={(e) => setRoleDesc(e.target.value)}
-                  placeholder="Responsibilities and purpose of this role..."
-                  className="w-full border border-slate-200 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-2">
-                  Select Allowed Permissions
-                </label>
-                <div className="space-y-4 max-h-60 overflow-y-auto border border-slate-200 rounded-xl p-3 bg-slate-50/50">
-                  {Object.entries(groupedPerms).map(([resource, permGroup]) => (
-                    <div key={resource} className="space-y-1.5">
-                      <span className="text-[11px] font-extrabold text-teal-700 uppercase tracking-wider block">
-                        {resource}
-                      </span>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                        {permGroup.map((p) => (
-                          <label
-                            key={p.id}
-                            className="flex items-center gap-2 p-1.5 rounded-lg hover:bg-white border border-transparent hover:border-slate-200 text-xs text-slate-700 cursor-pointer"
-                          >
-                            <input
-                              type="checkbox"
-                              checked={selectedPermIds.includes(p.id)}
-                              onChange={() => togglePermission(p.id)}
-                              className="rounded text-teal-600 focus:ring-teal-500"
-                            />
-                            <span>{p.action}</span>
-                          </label>
-                        ))}
-                      </div>
+              <label className="block text-sm font-semibold text-slate-700">
+                Description
+                <input value={draft.description} onChange={(e) => setDraft({ ...draft, description: e.target.value })} className="mt-1 w-full px-3 py-2 border border-slate-300 rounded-lg font-normal" />
+              </label>
+              <fieldset>
+                <legend className="text-sm font-semibold text-slate-700 mb-2">Permissions</legend>
+                <div className="grid sm:grid-cols-2 gap-3">
+                  {permissionGroups.map(([resource, perms]) => (
+                    <div key={resource} className="border border-slate-100 rounded-lg p-3">
+                      <p className="text-xs font-label-caps uppercase text-slate-500 mb-1">{resource}</p>
+                      {perms.map((p) => (
+                        <label key={p.key} className="flex items-start gap-2 text-sm text-slate-700" title={p.description ?? undefined}>
+                          <input
+                            type="checkbox"
+                            className="mt-0.5"
+                            checked={draft.permissions.has(p.key)}
+                            onChange={() => {
+                              const next = new Set(draft.permissions);
+                              if (next.has(p.key)) next.delete(p.key);
+                              else next.add(p.key);
+                              setDraft({ ...draft, permissions: next });
+                            }}
+                          />
+                          <span className="font-mono text-xs">{p.key}</span>
+                        </label>
+                      ))}
                     </div>
                   ))}
                 </div>
-              </div>
-
-              <div className="flex gap-3 pt-3 border-t border-slate-100">
-                <button
-                  type="button"
-                  onClick={() => setCreateOpen(false)}
-                  className="flex-1 py-2.5 border border-slate-200 rounded-xl text-xs font-semibold text-slate-600 hover:bg-slate-50"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={saving}
-                  className="flex-1 py-2.5 bg-teal-700 hover:bg-teal-800 text-white rounded-xl text-xs font-bold shadow-sm disabled:opacity-50"
-                >
-                  {saving ? "Saving..." : "Create Role"}
-                </button>
-              </div>
-            </form>
-          </div>
+              </fieldset>
+            </div>
+            <div className="p-4 border-t border-slate-100 flex justify-end gap-3">
+              <button type="button" onClick={() => setDraft(null)} className="px-5 py-2 rounded-lg font-semibold text-slate-600 hover:bg-slate-100">Cancel</button>
+              <button type="submit" disabled={saving} className="px-5 py-2 rounded-lg font-semibold bg-primary text-white hover:bg-teal-700 disabled:opacity-50">
+                {saving ? "Saving…" : "Save role"}
+              </button>
+            </div>
+          </form>
         </div>
       )}
 
-      {/* ── Edit Role Permissions Modal ── */}
-      {editRole && (
-        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-xl w-full p-6 space-y-4 shadow-xl border border-slate-200 max-h-[90vh] overflow-y-auto">
-            <div className="flex justify-between items-center pb-3 border-b border-slate-100">
-              <h3 className="font-bold text-lg text-slate-800 flex items-center gap-2">
-                <span className="material-symbols-outlined text-teal-600">tune</span>
-                Configure Permissions: {editRole.name.replace("_", " ")}
-              </h3>
-              <button onClick={() => setEditRole(null)} className="text-slate-400 hover:text-slate-600">
-                <span className="material-symbols-outlined">close</span>
-              </button>
+      {assignFor && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (assignUserId && (await run(() => staffApi.assign(assignUserId, assignFor.id)))) setAssignFor(null);
+            }}
+            className="bg-white rounded-2xl shadow-xl w-full max-w-md p-6 space-y-4"
+          >
+            <h2 className="font-bold text-lg text-slate-800">Assign “{assignFor.name}”</h2>
+            <select required value={assignUserId} onChange={(e) => setAssignUserId(e.target.value)} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm">
+              <option value="">Choose a staff member…</option>
+              {staff
+                .filter((s) => !(peopleByRole.get(assignFor.id) ?? []).some((p) => p.userId === s.id))
+                .map((s) => (
+                  <option key={s.id} value={s.id}>{displayName(s)} — {s.email}</option>
+                ))}
+            </select>
+            <div className="flex justify-end gap-3">
+              <button type="button" onClick={() => setAssignFor(null)} className="px-5 py-2 rounded-lg font-semibold text-slate-600 hover:bg-slate-100">Cancel</button>
+              <button type="submit" disabled={saving || !assignUserId} className="px-5 py-2 rounded-lg font-semibold bg-primary text-white hover:bg-teal-700 disabled:opacity-50">Assign</button>
             </div>
-
-            <form onSubmit={handleUpdateRolePerms} className="space-y-4">
-              <div>
-                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-2">
-                  Check/Uncheck Permissions
-                </label>
-                <div className="space-y-4 max-h-72 overflow-y-auto border border-slate-200 rounded-xl p-3 bg-slate-50/50">
-                  {Object.entries(groupedPerms).map(([resource, permGroup]) => (
-                    <div key={resource} className="space-y-1.5">
-                      <span className="text-[11px] font-extrabold text-teal-700 uppercase tracking-wider block">
-                        {resource}
-                      </span>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                        {permGroup.map((p) => (
-                          <label
-                            key={p.id}
-                            className="flex items-center gap-2 p-1.5 rounded-lg hover:bg-white border border-transparent hover:border-slate-200 text-xs text-slate-700 cursor-pointer"
-                          >
-                            <input
-                              type="checkbox"
-                              checked={selectedPermIds.includes(p.id)}
-                              onChange={() => togglePermission(p.id)}
-                              className="rounded text-teal-600 focus:ring-teal-500"
-                            />
-                            <span>{p.action}</span>
-                          </label>
-                        ))}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              <div className="flex gap-3 pt-3 border-t border-slate-100">
-                <button
-                  type="button"
-                  onClick={() => setEditRole(null)}
-                  className="flex-1 py-2.5 border border-slate-200 rounded-xl text-xs font-semibold text-slate-600 hover:bg-slate-50"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={saving}
-                  className="flex-1 py-2.5 bg-teal-700 hover:bg-teal-800 text-white rounded-xl text-xs font-bold shadow-sm disabled:opacity-50"
-                >
-                  {saving ? "Saving..." : "Save Permission Changes"}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* ── Assign User Role Modal ── */}
-      {assignUserModal && (
-        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-md w-full p-6 space-y-4 shadow-xl border border-slate-200">
-            <div className="flex justify-between items-center pb-3 border-b border-slate-100">
-              <h3 className="font-bold text-base text-slate-800 flex items-center gap-2">
-                <span className="material-symbols-outlined text-teal-600">manage_accounts</span>
-                Assign Role to {assignUserModal.firstName} {assignUserModal.lastName}
-              </h3>
-              <button onClick={() => setAssignUserModal(null)} className="text-slate-400 hover:text-slate-600">
-                <span className="material-symbols-outlined">close</span>
-              </button>
-            </div>
-
-            <form onSubmit={handleAssignRole} className="space-y-4">
-              <div>
-                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-2">
-                  Select Role
-                </label>
-                <select
-                  value={assignedRoleId}
-                  onChange={(e) => setAssignedRoleId(e.target.value)}
-                  className="w-full border border-slate-200 rounded-xl px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500"
-                >
-                  <option value="">-- Select Role --</option>
-                  {roles.map((r) => (
-                    <option key={r.id} value={r.id}>
-                      {r.name.replace("_", " ")} {r.tenantId ? "(Custom)" : "(System Default)"}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="flex gap-3 pt-3 border-t border-slate-100">
-                <button
-                  type="button"
-                  onClick={() => setAssignUserModal(null)}
-                  className="flex-1 py-2.5 border border-slate-200 rounded-xl text-xs font-semibold text-slate-600 hover:bg-slate-50"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={saving || !assignedRoleId}
-                  className="flex-1 py-2.5 bg-teal-700 hover:bg-teal-800 text-white rounded-xl text-xs font-bold shadow-sm disabled:opacity-50"
-                >
-                  {saving ? "Updating..." : "Assign Role"}
-                </button>
-              </div>
-            </form>
-          </div>
+          </form>
         </div>
       )}
     </div>

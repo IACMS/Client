@@ -331,7 +331,7 @@ export default function CaseReferralsPanel({
       try {
         const [workflowPayload, usersPayload] = await Promise.all([
           apiGet("/api/v1/workflows?status=PUBLISHED"),
-          apiGet("/api/v1/auth/users"),
+          apiGet("/api/v1/staff"),
         ]);
         if (cancelled) return;
         const workflows =

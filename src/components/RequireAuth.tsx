@@ -26,14 +26,6 @@ export default function RequireAuth() {
     return <Navigate to="/login" replace state={{ from: location.pathname + location.search }} />;
   }
 
-  /** Block app routes until first password change (admin-created / invited users). Allowed: `/settings` only. */
-  if (user.mustChangePassword === true) {
-    const path = location.pathname;
-    const onPasswordPage = path === "/settings" || path === "/settings/";
-    if (!onPasswordPage) {
-      return <Navigate to="/settings" replace state={{ from: path + location.search }} />;
-    }
-  }
 
   return <Outlet />;
 }

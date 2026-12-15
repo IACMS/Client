@@ -10,7 +10,7 @@ export type WorkflowStep = {
   isFinal: boolean;
   requiresAttachment?: boolean;
   position: number;
-  allowedRoleIds?: string[];
+  allowedRoles?: string[];
 };
 
 export type WorkflowTransitionTimeLimitType = "NONE" | "RECOMMENDATION" | "DEADLINE";
@@ -24,7 +24,7 @@ export type WorkflowTransition = {
   name: string;
   description?: string | null;
   requiresComment: boolean;
-  allowedRoleIds?: string[];
+  allowedRoles?: string[];
   timeLimitType?: WorkflowTransitionTimeLimitType | string;
   timeLimitAmount?: number | null;
   timeLimitUnit?: WorkflowTransitionTimeLimitUnit | string | null;

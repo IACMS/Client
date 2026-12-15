@@ -1,13 +1,12 @@
-/** API client for IACMS gateway (`VITE_API_URL`, default http://localhost:3000). */
+/**
+ * API client for the IACMS gateway (`VITE_API_URL`, default same origin). Every call carries the IAM access token
+ * (`Authorization: Bearer`, see oidc.ts); there are no cookies or sessions.
+ */
 
 import { authBus } from "./authEvents";
+import { clearTokens, ensureAccessToken, getAccessToken, hasSession, refreshTokens } from "./oidc";
 
-const ACCESS_KEY = "iacms.accessToken";
-const REFRESH_KEY = "iacms.refreshToken";
-
-/** Default fetch timeout. Auth/login can be slower when RBAC/Redis are cold. */
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
-const AUTH_REQUEST_TIMEOUT_MS = 45_000;
 
 export function getApiBase(): string {
   const raw = import.meta.env.VITE_API_URL;
@@ -30,19 +29,6 @@ export class ApiError extends Error {
     this.status = status;
     this.body = body;
   }
-}
-
-/** Gateway/auth 403 when the user must set a new password first — not a RBAC denial. */
-export function isPasswordChangeRequiredError(body: unknown): boolean {
-  if (!body || typeof body !== "object") return false;
-  const o = body as Record<string, unknown>;
-  if (o.error === "PASSWORD_CHANGE_REQUIRED") return true;
-  const err = o.error;
-  if (err && typeof err === "object") {
-    const code = (err as { code?: string }).code;
-    if (code === "PASSWORD_CHANGE_REQUIRED") return true;
-  }
-  return false;
 }
 
 /** User-facing hint when microservices report Prisma schema drift. */
@@ -84,141 +70,14 @@ async function parseResponse(res: Response): Promise<unknown> {
   }
 }
 
+/** The current IAM access token (or null). */
 export function getStoredAccessToken(): string | null {
-  try {
-    return localStorage.getItem(ACCESS_KEY);
-  } catch {
-    return null;
-  }
+  return getAccessToken();
 }
 
-/** JWTs from `session/login` or `auth/register` — required for gateway `/api/v1/auth/profile`, etc. */
-export function setStoredTokens(
-  access: string | null,
-  refresh: string | null,
-): void {
-  try {
-    if (access) localStorage.setItem(ACCESS_KEY, access);
-    else localStorage.removeItem(ACCESS_KEY);
-    if (refresh) localStorage.setItem(REFRESH_KEY, refresh);
-    else localStorage.removeItem(REFRESH_KEY);
-  } catch {
-    /* ignore */
-  }
-}
-
+/** Forget the IAM tokens of this tab (local sign-out). */
 export function clearStoredTokens(): void {
-  setStoredTokens(null, null);
-}
-
-/** Normalize session-login vs register response shapes. */
-export function persistAuthTokensFromResponse(data: unknown): void {
-  if (!data || typeof data !== "object") return;
-  const o = data as Record<string, unknown>;
-  const nested = o.tokens;
-  if (nested && typeof nested === "object") {
-    const t = nested as Record<string, unknown>;
-    const a = t.accessToken;
-    const r = t.refreshToken;
-    if (typeof a === "string") {
-      setStoredTokens(a, typeof r === "string" ? r : null);
-      return;
-    }
-  }
-  const a = o.accessToken;
-  const r = o.refreshToken;
-  if (typeof a === "string") {
-    setStoredTokens(a, typeof r === "string" ? r : null);
-  }
-}
-
-function getRefreshToken(): string | null {
-  try {
-    return localStorage.getItem(REFRESH_KEY);
-  } catch {
-    return null;
-  }
-}
-
-async function refreshAccessToken(): Promise<boolean> {
-  const rt = getRefreshToken();
-  if (!rt) return false;
-  try {
-    // 1. Attempt standard OIDC refresh_token exchange first
-    const oidcIssuer = (import.meta.env.VITE_OIDC_ISSUER as string) || "http://localhost:3001";
-    const clientId = (import.meta.env.VITE_OIDC_CLIENT_ID as string) || "iacms_portal";
-    try {
-      const oidcBody = new URLSearchParams({
-        grant_type: "refresh_token",
-        client_id: clientId,
-        refresh_token: rt,
-      });
-      const oidcRes = await fetch(`${oidcIssuer.replace(/\/$/, "")}/oauth/token`, {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: oidcBody.toString(),
-      });
-      if (oidcRes.ok) {
-        const oidcData = (await oidcRes.json().catch(() => null)) as {
-          access_token?: string;
-          refresh_token?: string;
-        } | null;
-        if (oidcData?.access_token) {
-          setStoredTokens(oidcData.access_token, oidcData.refresh_token ?? rt);
-          return true;
-        }
-      }
-    } catch {
-      // Fallback to legacy HMAC refresh below
-    }
-
-    // 2. Fallback to legacy HMAC session refresh
-    const base = getApiBase();
-    const res = await fetch(`${base}/api/v1/auth/refresh`, {
-      method: "POST",
-      credentials: "include",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ refreshToken: rt }),
-    });
-    const data = (await res.json().catch(() => null)) as {
-      accessToken?: string;
-      refreshToken?: string;
-    } | null;
-    if (!res.ok || !data?.accessToken) return false;
-    setStoredTokens(data.accessToken, data.refreshToken ?? rt);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/** Public endpoints whose 401s must not trigger a refresh + redirect. */
-function isPublicAuthPath(path: string): boolean {
-  return (
-    path.includes("/auth/login") ||
-    path.includes("/auth/register") ||
-    path.includes("/session/login") ||
-    path.includes("/session/logout") ||
-    path.includes("/auth/refresh") ||
-    path.includes("/auth/forgot-password") ||
-    path.includes("/auth/reset-password") ||
-    path.includes("/auth/verify-email") ||
-    path.includes("/tenants/register") ||
-    path.includes("/tenants/validate/") ||
-    path.includes("/session/status")
-  );
-}
-
-function timeoutForPath(path: string): number {
-  if (
-    path.includes("/session/login") ||
-    path.includes("/auth/login") ||
-    path.includes("/auth/register") ||
-    path.includes("/tenants/register")
-  ) {
-    return AUTH_REQUEST_TIMEOUT_MS;
-  }
-  return DEFAULT_REQUEST_TIMEOUT_MS;
+  clearTokens();
 }
 
 function isNetworkError(e: unknown): boolean {
@@ -230,14 +89,14 @@ function isNetworkError(e: unknown): boolean {
   );
 }
 
-/** Gateway fetch with session cookies + optional Bearer JWT. Handles refresh-on-401 globally. */
+/** Gateway fetch with the IAM access token. Refreshes once on 401; emits "expired" when the session is over. */
 export async function apiFetch(
   path: string,
   init: RequestInit = {},
 ): Promise<unknown> {
   const base = getApiBase();
   const url = `${base}${path.startsWith("/") ? path : `/${path}`}`;
-  const buildHeaders = (): Headers => {
+  const buildHeaders = (token: string | null): Headers => {
     const h = new Headers(init.headers);
     if (
       !h.has("Content-Type") &&
@@ -246,7 +105,6 @@ export async function apiFetch(
     ) {
       h.set("Content-Type", "application/json");
     }
-    const token = getStoredAccessToken();
     if (token && !h.has("Authorization")) {
       h.set("Authorization", `Bearer ${token}`);
     }
@@ -255,7 +113,7 @@ export async function apiFetch(
 
   const controller = new AbortController();
   let timedOut = false;
-  const timeoutMs = timeoutForPath(path);
+  const timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS;
   const timeoutId = window.setTimeout(() => {
     timedOut = true;
     controller.abort();
@@ -281,30 +139,28 @@ export async function apiFetch(
 
   try {
     let res = await fetch(url, {
-      credentials: "include",
       ...init,
-      headers: buildHeaders(),
+      headers: buildHeaders(await ensureAccessToken()),
       signal: controller.signal,
     });
 
-    if (res.status === 401 && !isPublicAuthPath(path)) {
-      const refreshed = await refreshAccessToken();
-      if (refreshed) {
+    if (res.status === 401) {
+      const hadSession = hasSession();
+      if (hadSession && (await refreshTokens())) {
         res = await fetch(url, {
-          credentials: "include",
           ...init,
-          headers: buildHeaders(),
+          headers: buildHeaders(getAccessToken()),
           signal: controller.signal,
         });
-      } else if (getStoredAccessToken() || getRefreshToken()) {
-        // Had a token, refresh failed → session is gone.
+      } else {
+        // No session, or IAM refused the refresh: sign in again.
         authBus.emit("expired");
       }
     }
 
     const data = await parseResponse(res);
 
-    if (res.status === 403 && !isPasswordChangeRequiredError(data)) {
+    if (res.status === 403) {
       authBus.emit("forbidden");
     }
 

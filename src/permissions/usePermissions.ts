@@ -17,7 +17,7 @@ export type PermissionsResult = {
 };
 
 /**
- * Reads `user.permissions` (populated from `/api/v1/session/status`) and
+ * Reads `user.permissions` (populated from `/api/v1/me`) and
  * exposes the same `can` semantics as the gateway. No role-name guessing —
  * the backend's RBAC service is the source of truth.
  */

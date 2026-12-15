@@ -1,7 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
   ApiError,
-  isPasswordChangeRequiredError,
   isSchemaMismatchError,
   schemaMismatchHint,
   getApiBase,
@@ -16,12 +15,6 @@ describe('api.ts helper utilities', () => {
     expect(err.body).toEqual({ error: 'Resource missing' });
   });
 
-  it('detects PASSWORD_CHANGE_REQUIRED error payload', () => {
-    expect(isPasswordChangeRequiredError({ error: 'PASSWORD_CHANGE_REQUIRED' })).toBe(true);
-    expect(isPasswordChangeRequiredError({ error: { code: 'PASSWORD_CHANGE_REQUIRED' } })).toBe(true);
-    expect(isPasswordChangeRequiredError({ error: 'OTHER_ERROR' })).toBe(false);
-    expect(isPasswordChangeRequiredError(null)).toBe(false);
-  });
 
   it('detects SCHEMA_MISMATCH error payload', () => {
     expect(isSchemaMismatchError({ error: { code: 'SCHEMA_MISMATCH' } })).toBe(true);

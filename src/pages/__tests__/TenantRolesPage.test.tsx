@@ -1,85 +1,46 @@
-
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import TenantRolesPage from '../TenantRolesPage';
-import { apiGet } from '@/lib/api';
+import { apiGet, apiPost } from '@/lib/api';
 
-vi.mock('react-i18next', () => ({
-  useTranslation: () => ({
-    t: (key: string) => key,
-  }),
-}));
+vi.mock('@/permissions/usePermissions', () => ({ usePermissions: () => ({ can: () => true }) }));
+vi.mock('@/lib/api', async (orig) => ({ ...(await orig<typeof import('@/lib/api')>()), apiGet: vi.fn(), apiPost: vi.fn(), apiPatch: vi.fn(), apiDelete: vi.fn() }));
 
-vi.mock('@/context/SessionContext', () => ({
-  useSession: () => ({
-    user: { id: 'u-1', tenantId: 'tenant-123' },
-    refetchSession: vi.fn(),
-  }),
-}));
+const routes = (url: string) => {
+  if (url === '/api/v1/roles') return Promise.resolve({ items: [{ id: 'r-1', key: 'case_manager', name: 'Case manager', permissions: ['cases:read'] }] });
+  if (url === '/api/v1/roles/catalog') {
+    return Promise.resolve({
+      permissions: [{ key: 'cases:read' }, { key: 'cases:update' }],
+      templates: [{ key: 'viewer', name: 'Viewer', permissions: ['cases:read'] }],
+    });
+  }
+  if (url.startsWith('/api/v1/staff')) return Promise.resolve({ users: [{ id: 'u-1', email: 's@a.gov', firstName: 'Sara', lastName: 'Tadesse', isActive: true }] });
+  if (url.startsWith('/api/v1/role-assignments')) return Promise.resolve({ items: [{ id: 'a-1', role: { id: 'r-1', key: 'case_manager', name: 'Case manager' }, membership: { id: 'm-1', userId: 'u-1' } }] });
+  return Promise.resolve({});
+};
 
-vi.mock('@/lib/api', () => ({
-  apiGet: vi.fn(),
-  apiPost: vi.fn(),
-  apiPut: vi.fn(),
-  apiPatch: vi.fn(),
-  ApiError: class ApiError extends Error {},
-}));
-
-describe('TenantRolesPage', () => {
+describe('TenantRolesPage (roles in IAM)', () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    vi.mocked(apiGet).mockImplementation(routes as never);
   });
 
-  it('fetches and renders roles and users list', async () => {
-    vi.mocked(apiGet).mockImplementation((url: string) => {
-      if (url.includes('/auth/roles')) {
-        return Promise.resolve({
-          roles: [
-            {
-              id: 'r-1',
-              name: 'tenant_admin',
-              description: 'Tenant Administrator',
-              isSystemRole: true,
-              tenantId: null,
-              rolePermissions: [{ permission: { id: 'p-1', resource: 'cases', action: 'create', description: null } }],
-            },
-          ],
-        });
-      }
-      if (url.includes('/auth/permissions')) {
-        return Promise.resolve({
-          permissions: [{ id: 'p-1', resource: 'cases', action: 'create', description: 'Create cases' }],
-        });
-      }
-      if (url.includes('/auth/users')) {
-        return Promise.resolve({
-          users: [
-            { id: 'u-1', firstName: 'Sara', lastName: 'Tadesse', email: 'sara@iacms.org', role: { id: 'r-1', name: 'tenant_admin' } },
-          ],
-        });
-      }
-      return Promise.resolve({});
-    });
-
+  it('lists the agency roles with their key, permissions and staff', async () => {
     render(<TenantRolesPage />);
-
     await waitFor(() => {
-      expect(screen.getByText(/Roles & Permissions Management/i)).toBeInTheDocument();
-      expect(screen.getAllByText(/tenant admin/i).length).toBeGreaterThan(0);
-      expect(screen.getByText(/Sara Tadesse/i)).toBeInTheDocument();
+      expect(screen.getByText('Case manager')).toBeInTheDocument();
+      expect(screen.getByText('case_manager')).toBeInTheDocument();
+      expect(screen.getByText(/Sara Tadesse/)).toBeInTheDocument();
     });
   });
 
-  it('opens Create Role modal when button is clicked', async () => {
-    vi.mocked(apiGet).mockResolvedValue({ roles: [], permissions: [], users: [] });
-
+  it('creates a role from a template with the catalogue permissions', async () => {
+    vi.mocked(apiPost).mockResolvedValue({ id: 'r-2' });
     render(<TenantRolesPage />);
-
-    await waitFor(() => {
-      expect(screen.getByText(/Create Tenant Role/i)).toBeInTheDocument();
-    });
-
-    fireEvent.click(screen.getByText(/Create Tenant Role/i));
-    expect(screen.getByText(/Create Custom Tenant Role/i)).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText('Case manager')).toBeInTheDocument());
+    fireEvent.click(screen.getByText('New role'));
+    fireEvent.click(screen.getByRole('button', { name: 'Viewer' }));
+    fireEvent.click(screen.getByText('Save role'));
+    await waitFor(() => expect(apiPost).toHaveBeenCalledWith('/api/v1/roles', { key: 'viewer', name: 'Viewer', description: null, permissions: ['cases:read'] }));
   });
 });

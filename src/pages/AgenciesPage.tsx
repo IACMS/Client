@@ -3,11 +3,11 @@ import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useIsAdmin, useSession } from "@/context/SessionContext";
 import RequestPartnershipModal from "@/components/RequestPartnershipModal";
-import CreateAgencyModal from "@/components/CreateAgencyModal";
+import { getIamConsoleUrl } from "@/lib/oidc";
 import ConfirmDialog from "@/components/ConfirmDialog";
 import Can from "@/permissions/Can";
 import { usePermissions } from "@/permissions/usePermissions";
-import { ApiError, apiGet, apiPatch, apiPost, isAbortError } from "@/lib/api";
+import { ApiError, apiGet, apiPatch, isAbortError } from "@/lib/api";
 import type { ApiCase } from "@/lib/casesApi";
 
 type CasesResponse = { cases?: ApiCase[] };
@@ -66,20 +66,14 @@ function PlatformAgenciesDirectory() {
   const { t } = useTranslation();
   const { user } = useSession();
   const { can } = usePermissions();
-  const canCreateTenant = can("platform:manage_tenants");
   const canManage = can("platform:manage_tenants");
   const [tenants, setTenants] = useState<TenantApi[]>([]);
-  const [pendingTenants, setPendingTenants] = useState<(TenantApi & { adminUser?: { firstName: string; lastName: string; email: string } })[]>([]);
   const [view, setView] = useState<"ACTIVE" | "PENDING">("ACTIVE");
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const [loadingPending, setLoadingPending] = useState(true);
-  const [createAgencyOpen, setCreateAgencyOpen] = useState(false);
   const [lastCreatedAgency, setLastCreatedAgency] = useState<{ code: string; name: string } | null>(null);
   const [togglingId, setTogglingId] = useState<string | null>(null);
-  const [approvingId, setApprovingId] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<TenantApi | null>(null);
-  const [confirmDecline, setConfirmDecline] = useState<TenantApi | null>(null);
 
 
   const fetchTenants = async (signal?: AbortSignal) => {
@@ -97,22 +91,9 @@ function PlatformAgenciesDirectory() {
     }
   };
 
-  const fetchPending = async (signal?: AbortSignal) => {
-    setLoadingPending(true);
-    try {
-      const data = (await apiGet("/api/v1/platform/agencies/pending", { signal })) as any;
-      if (!signal?.aborted) setPendingTenants(Array.isArray(data.pending) ? data.pending : []);
-    } catch (e) {
-      if (isAbortError(e) || signal?.aborted) return;
-    } finally {
-      if (!signal?.aborted) setLoadingPending(false);
-    }
-  };
-
   useEffect(() => {
     const ac = new AbortController();
     void fetchTenants(ac.signal);
-    void fetchPending(ac.signal);
     return () => ac.abort();
   }, [t]);
 
@@ -141,34 +122,6 @@ function PlatformAgenciesDirectory() {
     }
   };
 
-  const handleApprove = async (tenantId: string) => {
-    if (approvingId) return;
-    setApprovingId(tenantId);
-    try {
-      await apiPost(`/api/v1/platform/agencies/${tenantId}/approve`, {});
-      void fetchTenants();
-      void fetchPending();
-    } catch (e) {
-      alert(e instanceof ApiError ? e.message : "Failed to approve agency");
-    } finally {
-      setApprovingId(null);
-    }
-  };
-
-  const handleDeclineConfirmed = async () => {
-    if (!confirmDecline) return;
-    try {
-      await apiPost(`/api/v1/platform/agencies/${confirmDecline.id}/decline`, {});
-      setConfirmDecline(null);
-      void fetchPending();
-    } catch (e) {
-      alert(e instanceof ApiError ? e.message : "Failed to decline agency");
-      setConfirmDecline(null);
-    }
-  };
-
-
-
   const activeCount = tenants.filter((tenant) => tenant.isActive !== false).length;
 
   const tableHeaders = [
@@ -182,37 +135,15 @@ function PlatformAgenciesDirectory() {
 
   return (
     <div className="p-gutter max-w-7xl mx-auto w-full pb-10">
-      {canCreateTenant && (
-        <CreateAgencyModal
-          open={createAgencyOpen}
-          onClose={() => setCreateAgencyOpen(false)}
-          onCreated={({ code, name }) => {
-            setLastCreatedAgency({ code, name });
-            void fetchTenants();
-          }}
-        />
-      )}
 
       <ConfirmDialog
         open={!!confirmDelete}
         title={`Deactivate "${confirmDelete?.name}"?`}
-        message="This will suspend the agency and deactivate all its users. You can reactivate it later from this page."
+        message="IACMS stops serving this agency (its staff keep their IAM accounts). You can reactivate it later from this page."
         confirmLabel="Deactivate"
         variant="danger"
         onConfirm={handleDeleteConfirmed}
         onCancel={() => setConfirmDelete(null)}
-      />
-
-
-
-      <ConfirmDialog
-        open={!!confirmDecline}
-        title={`Decline and remove "${confirmDecline?.name}"?`}
-        message="This will permanently delete this registration request and all associated data."
-        confirmLabel="Decline & Delete"
-        variant="danger"
-        onConfirm={handleDeclineConfirmed}
-        onCancel={() => setConfirmDecline(null)}
       />
 
       <div className="mb-8">
@@ -233,7 +164,8 @@ function PlatformAgenciesDirectory() {
               <button
                 type="button"
                 disabled={!user}
-                onClick={() => setCreateAgencyOpen(true)}
+                onClick={() => window.open(getIamConsoleUrl(), "_blank", "noopener")}
+                title="Agencies are organizations in IAM; create them and approve their IACMS subscription there"
                 className="bg-white text-primary border-2 border-primary px-5 py-2.5 rounded-lg font-semibold flex items-center gap-2 hover:bg-slate-50 transition-all shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <span className="material-symbols-outlined">add_business</span>
@@ -255,7 +187,7 @@ function PlatformAgenciesDirectory() {
           className={`pb-2 font-semibold text-sm transition-colors ${view === "PENDING" ? "text-primary border-b-2 border-primary" : "text-slate-500 hover:text-slate-800"}`}
           onClick={() => setView("PENDING")}
         >
-          Pending Approvals {pendingTenants.length > 0 && <span className="bg-amber-100 text-amber-800 text-xs px-2 py-0.5 rounded-full ml-1">{pendingTenants.length}</span>}
+          Pending Approvals
         </button>
       </div>
 
@@ -406,59 +338,15 @@ function PlatformAgenciesDirectory() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200">
-              {loadingPending && pendingTenants.length === 0 ? (
-                <tr>
-                  <td colSpan={5} className="p-lg text-center text-slate-500">
-                    <span className="material-symbols-outlined align-middle animate-spin">progress_activity</span>{" "}
-                    Loading...
-                  </td>
-                </tr>
-              ) : pendingTenants.length === 0 ? (
-                <tr>
-                  <td colSpan={5} className="p-lg text-center text-slate-500">
-                    No pending registration requests.
-                  </td>
-                </tr>
-              ) : (
-                pendingTenants.map((pt) => (
-                  <tr key={pt.id} className="hover:bg-slate-50 transition-colors">
-                    <td className="p-md font-system-id font-bold text-amber-700">{pt.code}</td>
-                    <td className="p-md font-body-sm font-semibold text-slate-900">{pt.name}</td>
-                    <td className="p-md font-body-sm text-slate-700">
-                      {pt.adminUser ? (
-                        <>
-                          {pt.adminUser.firstName} {pt.adminUser.lastName} <br />
-                          <span className="text-xs text-slate-500">{pt.adminUser.email}</span>
-                        </>
-                      ) : (
-                        "—"
-                      )}
-                    </td>
-                    <td className="p-md text-xs text-slate-500">
-                      {pt.createdAt ? new Date(pt.createdAt).toLocaleDateString() : "—"}
-                    </td>
-                    <td className="p-md text-right">
-                      <div className="flex items-center justify-end gap-2">
-                        <button
-                          type="button"
-                          onClick={() => void handleApprove(pt.id)}
-                          disabled={approvingId === pt.id}
-                          className="bg-teal-600 text-white px-3 py-1.5 rounded text-xs font-semibold hover:bg-teal-700 transition"
-                        >
-                          {approvingId === pt.id ? "Approving..." : "Approve"}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDecline(pt)}
-                          className="border border-red-200 text-red-700 px-3 py-1.5 rounded text-xs font-semibold hover:bg-red-50 hover:border-red-300 transition"
-                        >
-                          Decline
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))
-              )}
+              <tr>
+                <td colSpan={5} className="p-lg text-center text-slate-600">
+                  New agencies are approved in IAM: an agency's organization asks to use IACMS (a subscription to the
+                  IACMS API) and the operator approves it there.{" "}
+                  <a href={getIamConsoleUrl()} target="_blank" rel="noreferrer" className="text-primary font-semibold hover:underline">
+                    Open IAM
+                  </a>
+                </td>
+              </tr>
             </tbody>
           </table>
           )}
@@ -475,13 +363,11 @@ function TenantAgenciesDirectory() {
   const tenant = user?.tenant;
   const tenantId = tenant?.id ?? user?.tenantId;
   const { can } = usePermissions();
-  const canCreateTenant = can("platform:manage_tenants");
   const canRefer = can("referrals:create");
   const [caseCount, setCaseCount] = useState<number | null>(null);
   const [tenantDetail, setTenantDetail] = useState<TenantApi | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [partnershipOpen, setPartnershipOpen] = useState(false);
-  const [createAgencyOpen, setCreateAgencyOpen] = useState(false);
   const [lastCreatedAgency, setLastCreatedAgency] = useState<{ code: string; name: string } | null>(null);
 
   useEffect(() => {
@@ -544,13 +430,6 @@ function TenantAgenciesDirectory() {
           userId={user.id}
         />
       )}
-      {canCreateTenant && (
-        <CreateAgencyModal
-          open={createAgencyOpen}
-          onClose={() => setCreateAgencyOpen(false)}
-          onCreated={({ code, name }) => setLastCreatedAgency({ code, name })}
-        />
-      )}
       <div className="mb-8">
         <div className="flex items-center gap-2 text-slate-500 font-label-caps text-xs mb-2 flex-wrap">
           <span>{t("portal.breadcrumb.portal")}</span>
@@ -569,7 +448,8 @@ function TenantAgenciesDirectory() {
               <button
                 type="button"
                 disabled={!user}
-                onClick={() => setCreateAgencyOpen(true)}
+                onClick={() => window.open(getIamConsoleUrl(), "_blank", "noopener")}
+                title="Agencies are organizations in IAM; create them and approve their IACMS subscription there"
                 className="bg-white text-primary border-2 border-primary px-5 py-2.5 rounded-lg font-semibold flex items-center gap-2 hover:bg-slate-50 transition-all shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <span className="material-symbols-outlined">add_business</span>

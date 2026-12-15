@@ -15,7 +15,7 @@ export type WorkflowTransitionEditPayload = {
   fromStepId: string;
   toStepId: string;
   requiresComment: boolean;
-  allowedRoleIds?: string[];
+  allowedRoles?: string[];
   timeLimitType?: string;
   timeLimitAmount?: number | null;
   timeLimitUnit?: string | null;
@@ -124,7 +124,7 @@ export default function WorkflowTransitionModal({
       setFromStepId(editTransition.fromStepId);
       setToStepId(editTransition.toStepId);
       setRequiresComment(editTransition.requiresComment);
-      setSelectedRoleIds([...(editTransition.allowedRoleIds ?? [])]);
+      setSelectedRoleIds([...(editTransition.allowedRoles ?? [])]);
       const tl = editTransition.timeLimitType === "RECOMMENDATION" || editTransition.timeLimitType === "DEADLINE"
         ? editTransition.timeLimitType
         : "NONE";
@@ -242,7 +242,7 @@ export default function WorkflowTransitionModal({
           fromStepId,
           toStepId: resolvedToId,
           requiresComment,
-          allowedRoleIds: selectedRoleIds,
+          allowedRoles: selectedRoleIds,
           timeLimitType,
           timeLimitAmount: timeLimitType === "NONE" ? null : parseInt(timeLimitAmount.trim(), 10),
           timeLimitUnit: timeLimitType === "NONE" ? null : timeLimitUnit,
@@ -257,7 +257,7 @@ export default function WorkflowTransitionModal({
         const body: Record<string, unknown> = {
           name: n,
           requiresComment,
-          allowedRoleIds: selectedRoleIds,
+          allowedRoles: selectedRoleIds,
           toStepId: resolvedToId,
           timeLimitType,
           timeLimitAmount: timeLimitType === "NONE" ? null : parseInt(timeLimitAmount.trim(), 10),

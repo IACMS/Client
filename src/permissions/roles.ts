@@ -4,7 +4,7 @@
  * Source of truth: `IACMS/prisma/seed.js` (the `permissions` array) and
  * `IACMS/services/api-gateway/src/middleware/rbac.middleware.js` which maps
  * routes to the same keys. The frontend NEVER infers permissions from a role
- * name; it consumes the `permissions` array on `/api/v1/session/status`.
+ * name; it consumes the `permissions` array on `/api/v1/me`.
  */
 
 export type Permission =
